@@ -289,7 +289,17 @@ static class Station
     }
 
     // ---------- хранение ----------
-    static string DataPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "station.dat"); } }
+    // данные — в %LOCALAPPDATA%\ResonanceMini, где бы ни лежал сам exe
+    public static string Dir
+    {
+        get
+        {
+            string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ResonanceMini");
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+    }
+    static string DataPath { get { return Path.Combine(Dir, "station.dat"); } }
 
     static void Save()
     {
@@ -311,8 +321,16 @@ static class Station
     {
         try
         {
-            if (!File.Exists(DataPath)) return;
-            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(DataPath), Entropy, DataProtectionScope.CurrentUser);
+            /* в обоях Resonance уже выполнен вход — берём его, второй раз сканировать код не нужно */
+            string path = DataPath;
+            byte[] entropy = Entropy;
+            if (!File.Exists(path))
+            {
+                path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ResonanceControl", "station.dat");
+                entropy = Encoding.ASCII.GetBytes("Resonance.Station.v1");
+                if (!File.Exists(path)) return;
+            }
+            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(path), entropy, DataProtectionScope.CurrentUser);
             Dictionary<string, object> d = Parse(Encoding.UTF8.GetString(plain));
             string x = Str(d, "x");
             if (x.Length == 0) return;
@@ -321,6 +339,7 @@ static class Station
             account = Str(d, "account");
             savedDevice = Str(d, "device").Length > 0 ? Str(d, "device") : null;
             phase = "search";
+            if (path != DataPath) Save();
         }
         catch { }
     }
@@ -553,7 +572,7 @@ static class Station
             lastReport = line;
             try
             {
-                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "station.txt");
+                string path = Path.Combine(Dir, "station.txt");
                 if (File.Exists(path) && new FileInfo(path).Length > 200000) File.Delete(path);
                 File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + line + "\r\n");
             }

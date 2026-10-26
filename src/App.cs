@@ -21,7 +21,7 @@ sealed class Settings
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true;
 
-    static string FilePath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json"); } }
+    static string FilePath { get { return Path.Combine(Station.Dir, "settings.json"); } }
 
     public static Settings Load()
     {
