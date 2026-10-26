@@ -1,7 +1,7 @@
 // Яндекс Станция для Resonance Mini: вход в Яндекс по QR-коду, поиск колонки в домашней сети
 // и локальное подключение к ней (протокол «Глагол» — им же пользуется интеграция AlexxIT для Home Assistant).
 // Токены хранятся только на этом компьютере, зашифрованные Windows (DPAPI), в station.dat рядом с exe.
-// В интернет программа ходит только к Яндексу: вход, список колонок и обложки.
+// В интернет программа ходит только к Яндексу: вход, список колонок, обложки и Яндекс Музыка (лайки, ссылки на треки).
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -27,6 +27,7 @@ sealed class Snapshot
     public string Phase = "", Note = "", Account = "", Name = "", Link = "";
     public string Title = "", Artist = "", Id = "", Type = "", Cover = "";
     public bool Playing, HasTrack, HasNext, HasPrev;
+    public bool CanRate, Liked, Disliked;   // трек из Яндекс Музыки: можно лайкнуть, поделиться, открыть
     public double Duration, Progress, Volume;
     public int LinkLeft, Seq;
 }
@@ -63,6 +64,13 @@ static class Station
 
     static string coverKey;
     static byte[] coverBytes;
+
+    const string MusicApi = "https://api.music.yandex.net";
+    static string uid, libraryTrack = "";
+    static HashSet<string> likes, dislikes;    // null — библиотека аккаунта ещё не загружена
+    static DateTime libraryAt = DateTime.MinValue;
+    static int libraryBusy;
+    static readonly Dictionary<string, string> links = new Dictionary<string, string>();
 
     static volatile string trustHost;
 
@@ -263,8 +271,9 @@ static class Station
         throw new Exception("Яндекс недоступен (" + st + ")");
     }
 
-    // GET к API колонок: при отказе токен Музыки обновляется из основного
-    static Dictionary<string, object> Api(string url)
+    // запрос к API колонок и Музыки: при отказе токен Музыки обновляется из основного
+    static Dictionary<string, object> Api(string url) { return Api("GET", url, null); }
+    static Dictionary<string, object> Api(string method, string url, string form)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -279,8 +288,9 @@ static class Station
             }
             Dictionary<string, string> h = new Dictionary<string, string>();
             h["Authorization"] = "OAuth " + m;
+            if (url.StartsWith(MusicApi)) h["X-Yandex-Music-Client"] = "YandexMusicAndroid/24023621";
             int st;
-            string body = Http("GET", url, null, null, null, h, out st);
+            string body = Http(method, url, form, form != null ? "application/x-www-form-urlencoded" : null, null, h, out st);
             if (st == 200) return Parse(body);
             if (st == 401 || st == 403) { lock (sync) musicToken = null; continue; }
             throw new Exception("Яндекс ответил " + st);
@@ -351,6 +361,7 @@ static class Station
         {
             xToken = null; musicToken = null; account = ""; savedDevice = null; devName = "";
             player = null; playing = false; ws = socket; phase = "unlinked"; note = why;
+            uid = null; likes = dislikes = null; links.Clear();
         }
         try { File.Delete(DataPath); } catch { }
         if (ws != null) try { ws.Abort(); } catch { }
@@ -452,6 +463,7 @@ static class Station
     {
         Dictionary<string, object> st = Obj(Get(Parse(text), "state"));
         if (st == null) return;
+        string id;
         lock (sync)
         {
             playing = Bool(st, "playing");
@@ -459,7 +471,10 @@ static class Station
             player = Obj(Get(st, "playerState"));
             stateAt = DateTime.UtcNow;
             seq++;
+            id = player != null ? Str(player, "id") : "";
         }
+        /* новый трек — заодно освежаем лайки: их могли поставить голосом или в телефоне */
+        if (id != libraryTrack) { libraryTrack = id; if (IsTrackId(id)) RefreshLibrary(); }
     }
 
     static bool Send(Dictionary<string, object> payload)
@@ -534,6 +549,9 @@ static class Station
                 s.Cover = Str(Obj(Get(player, "extra")), "coverURI");
                 s.HasNext = Bool(player, "hasNext");
                 s.HasPrev = Bool(player, "hasPrev");
+                s.CanRate = IsTrackId(s.Id);
+                s.Liked = likes != null && likes.Contains(s.Id);
+                s.Disliked = dislikes != null && dislikes.Contains(s.Id);
             }
             Report(phase + "  " + devName + "  " + (s.HasTrack ? s.Title + (playing ? " ▶" : " ⏸") : "-") + (note.Length > 0 ? "  [" + note + "]" : ""));
         }
@@ -560,6 +578,100 @@ static class Station
         lock (cacheLock) { coverKey = url; coverBytes = b; }
         return b;
     }
+
+    // ---------- Яндекс Музыка: лайки, дизлайки, ссылка на трек ----------
+    // у треков Музыки числовой id; у радио и прочего — нет, их не оценить и не открыть
+    static bool IsTrackId(string id) { return id != null && Regex.IsMatch(id, "^[0-9]{1,12}$"); }
+
+    static string Uid()
+    {
+        lock (sync) if (uid != null) return uid;
+        string u = Str(Obj(Get(Obj(Get(Api(MusicApi + "/account/status"), "result")), "account")), "uid");
+        if (u.Length == 0) throw new Exception("нет аккаунта Яндекс Музыки");
+        lock (sync) uid = u;
+        return u;
+    }
+
+    // kind: likes | dislikes
+    static HashSet<string> Library(string kind)
+    {
+        Dictionary<string, object> r = Api(MusicApi + "/users/" + Uid() + "/" + kind + "/tracks");
+        IList tracks = Get(Obj(Get(Obj(Get(r, "result")), "library")), "tracks") as IList;
+        HashSet<string> set = new HashSet<string>();
+        if (tracks != null) foreach (object t in tracks) { string id = Str(Obj(t), "id"); if (id.Length > 0) set.Add(id); }
+        return set;
+    }
+
+    // библиотека аккаунта — в фоне и не чаще раза в минуту
+    static void RefreshLibrary()
+    {
+        if ((DateTime.UtcNow - libraryAt).TotalSeconds < 60 || Interlocked.Exchange(ref libraryBusy, 1) == 1) return;
+        libraryAt = DateTime.UtcNow;
+        Task.Run(() =>
+        {
+            try
+            {
+                HashSet<string> l = Library("likes"), d = Library("dislikes");
+                lock (sync) { likes = l; dislikes = d; }
+            }
+            catch (Exception e) { Report("Музыка: " + e.Message); }
+            finally { libraryBusy = 0; }
+        });
+    }
+
+    // поставить или снять лайк (kind = likes) или дизлайк (kind = dislikes)
+    public static bool Rate(string id, string kind, bool on)
+    {
+        if (!IsTrackId(id) || (kind != "likes" && kind != "dislikes")) return false;
+        try
+        {
+            Api("POST", MusicApi + "/users/" + Uid() + "/" + kind + "/tracks/" + (on ? "add-multiple" : "remove"), "track-ids=" + id);
+            bool loaded;
+            lock (sync)
+            {
+                HashSet<string> set = kind == "likes" ? likes : dislikes, other = kind == "likes" ? dislikes : likes;
+                if (set != null) { if (on) set.Add(id); else set.Remove(id); }
+                if (on && other != null) other.Remove(id);   // лайк снимает дизлайк и наоборот
+                loaded = set != null;
+            }
+            if (!loaded) { libraryAt = DateTime.MinValue; RefreshLibrary(); }   // библиотеки ещё нет — загрузим уже с этой оценкой
+            Report((kind == "likes" ? "лайк " : "дизлайк ") + (on ? "поставлен" : "снят") + " — трек " + id);
+            return true;
+        }
+        catch (Exception e) { Report("Музыка: " + e.Message); return false; }
+    }
+
+    // ссылка на трек: альбом узнаём у Музыки один раз; без него — поиск по названию
+    public static string Link(string id, string query)
+    {
+        if (IsTrackId(id))
+        {
+            lock (sync) { string known; if (links.TryGetValue(id, out known)) return known; }
+            try
+            {
+                IList res = Get(Api("POST", MusicApi + "/tracks", "track-ids=" + id), "result") as IList;
+                IList albums = res != null && res.Count > 0 ? Get(Obj(res[0]), "albums") as IList : null;
+                string album = albums != null && albums.Count > 0 ? Str(Obj(albums[0]), "id") : "";
+                if (album.Length > 0)
+                {
+                    string link = "https://music.yandex.ru/album/" + album + "/track/" + id;
+                    lock (sync) links[id] = link;
+                    return link;
+                }
+            }
+            catch (Exception e) { Report("Музыка: " + e.Message); }
+        }
+        return "https://music.yandex.ru/search?text=" + Uri.EscapeDataString((query ?? "").Trim());
+    }
+
+    // открыть в браузере — только Яндекс Музыку и страницы «поделиться» мессенджеров
+    public static bool Open(string url)
+    {
+        if (url == null || !Regex.IsMatch(url, "^https://(music\\.yandex\\.ru|t\\.me|vk\\.com|wa\\.me)/")) return false;
+        try { Process.Start(url); return true; } catch (Exception e) { Report("не открылась ссылка: " + e.Message); return false; }
+    }
+
+    public static void Log(string line) { Report(line); }
 
     // station.txt рядом с exe: как идёт подключение (без токенов) — для диагностики
     static string lastReport;

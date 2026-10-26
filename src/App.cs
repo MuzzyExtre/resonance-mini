@@ -20,6 +20,8 @@ sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true;
+    public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
+    public double Radius = 20;                  // скругление углов, как в первой версии
 
     static string FilePath { get { return Path.Combine(Station.Dir, "settings.json"); } }
 
@@ -37,6 +39,10 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("scale")) s.Scale = Convert.ToDouble(d["scale"], CultureInfo.InvariantCulture);
+                if (d.ContainsKey("fade")) s.Fade = Convert.ToDouble(d["fade"], CultureInfo.InvariantCulture);
+                if (d.ContainsKey("glow")) s.Glow = Convert.ToDouble(d["glow"], CultureInfo.InvariantCulture);
+                if (d.ContainsKey("radius")) s.Radius = Convert.ToDouble(d["radius"], CultureInfo.InvariantCulture);
             }
         }
         catch { }
@@ -48,6 +54,10 @@ sealed class Settings
         Dictionary<string, object> d = new Dictionary<string, object>();
         if (!double.IsNaN(X)) { d["x"] = Math.Round(X); d["y"] = Math.Round(Y); }
         d["top"] = Top;
+        d["scale"] = Math.Round(Scale, 2);
+        d["fade"] = Math.Round(Fade, 2);
+        d["glow"] = Math.Round(Glow);
+        d["radius"] = Math.Round(Radius);
         try { File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(d)); } catch { }
     }
 }
@@ -76,6 +86,7 @@ static class App
     static int Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "--shot") return Shot(args);
+        if (args.Length >= 3 && args[0] == "--live") return Live(args);
 
         bool created;
         using (Mutex single = new Mutex(true, "Local\\ResonanceMini", out created))
@@ -86,6 +97,7 @@ static class App
             Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Settings set = Settings.Load();
             MiniWindow w = new MiniWindow { Topmost = set.Top };
+            w.SetLook(set.Scale, set.Fade, set.Glow, set.Radius);
             Place(w, set);
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
@@ -101,7 +113,9 @@ static class App
             tray.Visible = true;
 
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Save(); };
             w.LocationChanged += (s, e) => { set.X = w.Left; set.Y = w.Top; };
+            w.Moved = () => set.Save();   // место сохраняется сразу, а не только при выходе
             w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
             w.SetAutostart = on => { try { Autostart = on; } catch { } };
             w.Quit = () => app.Shutdown();
@@ -117,6 +131,7 @@ static class App
             waiter.IsBackground = true;
             waiter.Start();
 
+            w.AttachGlass();
             w.Show();
             w.Start();
             Station.Touch();
@@ -141,13 +156,11 @@ static class App
         };
     }
 
-    // --shot файл.png состояние [обложка] — снимок окна без колонки (для проверки вида)
-    static int Shot(string[] args)
+    // состояние для проверки вида: playing | paused | long | login | search | notfound | menu (+liked, +hover)
+    static Snapshot Sample(string full)
     {
-        Application app = new Application();
-        MiniWindow w = new MiniWindow();
-        Snapshot s = new Snapshot { Phase = "connected", Name = "Станция Мини", Volume = 0.4 };
-        string state = args.Length > 2 ? args[2] : "playing";
+        Snapshot s = new Snapshot { Phase = "connected", Name = "Станция Мини", Volume = 0.4, Account = "example.login" };
+        string state = full.Split('+')[0];
         if (state == "playing" || state == "paused")
         {
             s.HasTrack = true; s.Playing = state == "playing"; s.Title = "Are You With Me"; s.Artist = "Lost Frequencies";
@@ -161,23 +174,54 @@ static class App
         else if (state == "login") { s.Phase = "login"; s.Link = "https://passport.yandex.ru/am/push/qrsecure?track_id=0123456789abcdef0123456789abcdef&magic=preview"; }
         else if (state == "search") { s.Phase = "search"; }
         else if (state == "notfound") { s.Phase = "search"; s.Note = "колонка не найдена в домашней сети"; }
-        BitmapSource cover = null;
-        if (args.Length > 3 && File.Exists(args[3]))
+        if (s.HasTrack) { s.Id = "33311009"; s.CanRate = true; s.Liked = full.Contains("+liked"); }
+        return s;
+    }
+
+    static BitmapSource Picture(string path)
+    {
+        if (path == null || !File.Exists(path)) return null;
+        BitmapImage b = new BitmapImage();
+        b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.UriSource = new Uri(Path.GetFullPath(path)); b.EndInit(); b.Freeze();
+        return b;
+    }
+
+    // --shot файл.png состояние [обложка] [масштаб] — снимок окна без колонки и без показа на экране
+    static int Shot(string[] args)
+    {
+        Application app = new Application();
+        MiniWindow w = new MiniWindow();
+        string full = args.Length > 2 ? args[2] : "playing", state = full.Split('+')[0];
+        bool hover = full.Contains("+hover");
+        Snapshot s = Sample(full);
+        w.SetLook(args.Length > 4 ? double.Parse(args[4], CultureInfo.InvariantCulture) : 1, 0, args.Length > 5 ? double.Parse(args[5], CultureInfo.InvariantCulture) : 70, 20);
+        BitmapSource cover = Picture(args.Length > 3 ? args[3] : null);
+        w.Preview(s, s.HasTrack ? cover : null, hover);
+        FrameworkElement root;
+        if (state == "menu") root = w.BuildMenu();
+        else
         {
-            BitmapImage b = new BitmapImage();
-            b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.UriSource = new Uri(Path.GetFullPath(args[3])); b.EndInit(); b.Freeze();
-            cover = b;
+            root = (FrameworkElement)w.Content;
+            w.Content = null;
         }
-        w.Preview(s, s.HasTrack ? cover : null);
-        /* окно не показываем: содержимое — на цветную подложку, чтобы видеть тень и прозрачность */
-        FrameworkElement root = (FrameworkElement)w.Content;
-        w.Content = null;
+        /* под плеером — размытая обложка: так выглядит размытый Windows фон */
         System.Windows.Controls.Grid stage = new System.Windows.Controls.Grid { Background = new SolidColorBrush(Color.FromRgb(0x5A, 0x6B, 0x86)) };
+        if (cover != null && state != "menu")
+        {
+            root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            System.Windows.Controls.Image under = new System.Windows.Controls.Image
+            {
+                Source = cover, Stretch = Stretch.UniformToFill, Width = root.DesiredSize.Width, Height = root.DesiredSize.Height,
+                Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 30 }
+            };
+            stage.Children.Add(under);
+            stage.ClipToBounds = true;
+        }
         stage.Children.Add(root);
         stage.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         stage.Arrange(new Rect(stage.DesiredSize));
         stage.UpdateLayout();
-        w.Preview(s, s.HasTrack ? cover : null);   // повторно — когда размеры уже известны
+        if (state != "menu") w.Preview(s, s.HasTrack ? cover : null, hover);   // повторно — когда размеры уже известны
         stage.UpdateLayout();
         double k = 2;
         RenderTargetBitmap rtb = new RenderTargetBitmap((int)Math.Ceiling(stage.ActualWidth * k), (int)Math.Ceiling(stage.ActualHeight * k), 96 * k, 96 * k, PixelFormats.Pbgra32);
@@ -185,6 +229,41 @@ static class App
         PngBitmapEncoder enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(rtb));
         using (FileStream f = File.Create(args[1])) enc.Save(f);
+        return 0;
+    }
+
+    // --live файл.png состояние [картинка] — настоящее окно на экране поверх картинки и снимок экрана:
+    // проверка размытого Windows фона. К колонке не подключается
+    static int Live(string[] args)
+    {
+        Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Snapshot s = Sample(args[2]);
+        BitmapSource picture = Picture(args.Length > 3 ? args[3] : null);
+        Window under = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Topmost = true, Left = 40, Top = 40, Width = 560, Height = 210 };
+        if (picture != null) under.Content = new System.Windows.Controls.Image { Source = picture, Stretch = Stretch.UniformToFill };
+        under.Show();
+        MiniWindow w = new MiniWindow { Topmost = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = 70, Top = 80, ShowActivated = false };
+        w.SetLook(1, 0, args.Length > 4 ? double.Parse(args[4], CultureInfo.InvariantCulture) : 70, args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 20);
+        w.AttachGlass();
+        w.Show();
+        BitmapSource cover = args.Length > 5 ? Picture(args[5]) : picture;
+        w.Preview(s, s.HasTrack ? cover : null, args[2].Contains("+hover"));
+        System.Windows.Threading.DispatcherTimer t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        t.Tick += (o, e) =>
+        {
+            t.Stop();
+            Point a = w.PointToScreen(new Point(0, 0)), b = w.PointToScreen(new Point(w.ActualWidth, w.ActualHeight));
+            int pad = 20;
+            using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap((int)(b.X - a.X) + pad * 2, (int)(b.Y - a.Y) + pad * 2))
+            {
+                using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                    g.CopyFromScreen((int)a.X - pad, (int)a.Y - pad, 0, 0, bmp.Size);
+                bmp.Save(args[1]);
+            }
+            w.Close(); under.Close(); app.Shutdown();
+        };
+        t.Start();
+        app.Run();
         return 0;
     }
 }

@@ -1,6 +1,7 @@
-// Окно-виджет: обложка, название, исполнитель, позиция и кнопки. Фон карточки — размытая обложка,
-// цвет полосы — из обложки. Перетаскивается мышью, колесо меняет громкость колонки,
-// правый клик или «⋯» — меню. Пока не выполнен вход — показывает QR-код
+// Окно-виджет: обложка, название, исполнитель, позиция и кнопки. Фон карточки — размытое Windows то,
+// что под окном, и затемнение поверх; цвет полосы — из обложки. Перетаскивается мышью, размер меняется
+// за края и углы; колесо и стрелки ↑↓ меняют громкость колонки. Лайк, дизлайк, «поделиться» и меню —
+// справа сверху, появляются при наведении; в меню — прозрачность. Пока не выполнен вход — показывает QR-код
 using System;
 using System.IO;
 using System.Threading.Tasks;
@@ -9,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -22,12 +24,14 @@ static class Ui
     public static readonly FontFamily Display = new FontFamily("Segoe UI Variable Display, Segoe UI");
     public static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
     public const string Play = "", Pause = "", Prev = "", Next = "", More = "",
-        Volume = "", Mute = "", Speaker = "", Note = "", Check = "";
+        Volume = "", Mute = "", Speaker = "", Note = "", Check = "", Warning = "",
+        Heart = "", HeartFill = "", Dislike = "", Open = "", Share = "", Minus = "", Plus = "";
 
     public static SolidColorBrush Brush(byte a, byte r, byte g, byte b) { return new SolidColorBrush(Color.FromArgb(a, r, g, b)); }
     public static readonly Brush White = Brushes.White;
     public static readonly Brush Dim = Brush(0xB8, 255, 255, 255);
     public static readonly Brush Faint = Brush(0x80, 255, 255, 255);
+    public static readonly Brush Love = Brush(255, 0xFF, 0x52, 0x70);   // «Мне нравится» и дизлайк
 
     public static TextBlock Label(string text, double size, Brush fg, FontWeight weight, FontFamily family)
     {
@@ -42,10 +46,29 @@ static class Ui
         el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new QuadraticEase() });
     }
 
+    public static void Show(UIElement el, double to)
+    {
+        el.BeginAnimation(UIElement.OpacityProperty, null);
+        el.Opacity = to;
+    }
+
     public static void Tint(SolidColorBrush b, Color to, double ms)
     {
         b.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(to, TimeSpan.FromMilliseconds(ms)));
     }
+
+    // подсказка при наведении — тёмная, в тон виджету
+    public static void Tip(FrameworkElement el, string text)
+    {
+        el.ToolTip = new ToolTip
+        {
+            Content = text, FontFamily = Text, FontSize = 12, Foreground = White, Padding = new Thickness(8, 4, 8, 5),
+            Background = Brush(0xF2, 0x1C, 0x1E, 0x25), BorderBrush = Brush(0x30, 255, 255, 255)
+        };
+        ToolTipService.SetInitialShowDelay(el, 500);
+    }
+
+    public static string Percent(double v) { return (int)Math.Round(v * 100) + "%"; }
 }
 
 // круглая кнопка-значок: подсветка при наведении, лёгкое нажатие
@@ -84,8 +107,17 @@ sealed class IconButton : Border
     }
 
     public string Glyph { set { glyph.Text = value; } }
+    public Brush GlyphBrush { set { glyph.Foreground = value; } }
 
     public void PerformClick() { if (Click != null) Click(); }
+
+    // короткий «прыжок» — отклик на лайк
+    public void Pulse()
+    {
+        DoubleAnimation a = new DoubleAnimation(1, 1.3, TimeSpan.FromMilliseconds(130)) { AutoReverse = true, EasingFunction = new QuadraticEase() };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+    }
 
     void Zoom(double k)
     {
@@ -95,7 +127,7 @@ sealed class IconButton : Border
     }
 }
 
-// полоса позиции: клик и перетаскивание — перемотка
+// полоса позиции: клик и перетаскивание — перемотка (она же — ползунок прозрачности в меню)
 sealed class SeekBar : Grid
 {
     readonly Border track, fill;
@@ -161,17 +193,28 @@ sealed class SeekBar : Grid
 
 sealed class MiniWindow : Window
 {
-    const double CardW = 392, Pad = 12, Art = 68, Margin0 = 18, Radius = 20, QrSize = 176;
+    const double CardW = 408, Pad = 12, Art = 68, QrSize = 176;
+    const double MinScale = 0.6, MaxScale = 2, MaxFade = 0.8, Grip = 7;
 
     readonly Grid card, player, login;
-    readonly Image bgA, bgB, artA, artB, qr;
-    readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText;
-    readonly IconButton prev, play, next, more;
+    readonly Image artA, artB, qr;
+    readonly Rectangle tint;
+    readonly Border frame, glowA, glowB;
+    readonly Canvas glowLayer;
+    const double MaxGlow = 220;
+    double glow = 70;              // радиус свечения обложки вокруг неё; 0 — без свечения
+    const double MaxRadius = 28;
+    double radius = 20;            // скругление углов; размытый фон даёт подложка Backdrop с тем же скруглением
+    Backdrop under;                // null — композиция недоступна, размыт весь прямоугольник окна и углы прямые
+    IntPtr hwnd;
+    readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText, openIcon, toastGlyph, toastText;
+    readonly IconButton prev, play, next, more, moreLogin, like, dislike, share;
     readonly SeekBar seek;
     readonly StackPanel controls;
     readonly Grid progressRow;
-    readonly Border volPill;
-    readonly DispatcherTimer poll, volHide;
+    readonly Border volPill, toast;
+    readonly DispatcherTimer poll, volHide, toastHide;
+    readonly ScaleTransform zoom = new ScaleTransform(1, 1);
 
     bool artFront = true;          // какой из двух слоёв обложки сейчас сверху
     string coverUri = "", qrLink = "";
@@ -181,8 +224,28 @@ sealed class MiniWindow : Window
     bool clockPlaying;
     string clockId = "";
 
+    double scale = 1, fade;        // размер и прозрачность фона в покое: 0 — плотный, при наведении всегда плотный
+    bool hovered, cardHover, anchorPending, anchorRight, anchorBottom;
+    double anchorX, anchorY;
+
+    /* растягивание за край: биты 1 — левый, 2 — правый, 4 — верхний, 8 — нижний */
+    int dragEdge;
+    double dragScale;
+    Point dragFrom;
+    Rect dragRect;
+
+    /* оценка, поставленная только что: показываем её сразу, пока Яндекс не подтвердил */
+    string rateId = "", linkId = "";
+    bool rateLike, rateDislike, liked, disliked, likeShown;
+    DateTime rateAt = DateTime.MinValue;
+
     public Action<bool> TopmostChanged;
-    public Action Hidden, Quit;
+    public Action LookChanged;
+    public double Scale { get { return scale; } }
+    public double Fade { get { return fade; } }
+    public double Glow { get { return glow; } }
+    public double Corner { get { return radius; } }
+    public Action Hidden, Quit, Moved;
     public Func<bool> GetAutostart;
     public Action<bool> SetAutostart;
 
@@ -198,34 +261,29 @@ sealed class MiniWindow : Window
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
-        Grid root = new Grid { Margin = new Thickness(Margin0) };
-        Border shadow = new Border { CornerRadius = new CornerRadius(Radius), Background = Ui.Brush(255, 12, 13, 17) };
-        shadow.Effect = new DropShadowEffect { BlurRadius = 30, ShadowDepth = 9, Direction = 270, Opacity = 0.5, Color = Colors.Black };
-        root.Children.Add(shadow);
-
-        card = new Grid { Width = CardW };
-        LinearGradientBrush baseFill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
-        card.Children.Add(new Rectangle { Fill = baseFill });
-        /* размытая обложка лежит на холсте: на размер карточки она не влияет, а края размытия уходят за скругление */
-        bgA = Blurred(); bgB = Blurred();
-        Canvas bgLayer = new Canvas();
-        bgLayer.Children.Add(bgA); bgLayer.Children.Add(bgB);
-        card.Children.Add(bgLayer);
-        card.SizeChanged += (s, e) =>
-        {
-            double w = card.ActualWidth, h = card.ActualHeight, side = Math.Max(w, h) + 120;
-            card.Clip = new RectangleGeometry(new Rect(0, 0, w, h), Radius, Radius);
-            foreach (Image i in new[] { bgA, bgB })
-            {
-                i.Width = i.Height = side;
-                Canvas.SetLeft(i, (w - side) / 2);
-                Canvas.SetTop(i, (h - side) / 2);
-            }
-        };
-        LinearGradientBrush shade = new LinearGradientBrush(Color.FromArgb(0x8C, 0x10, 0x12, 0x17), Color.FromArgb(0xD6, 0x10, 0x12, 0x17), 0);
-        card.Children.Add(new Rectangle { Fill = shade });
-        card.Children.Add(new Border { CornerRadius = new CornerRadius(Radius), BorderThickness = new Thickness(1), BorderBrush = Ui.Brush(0x26, 255, 255, 255) });
+        /* без тени и полей: окно — это сама карточка. Фон размывает Windows (Glass), поверх — затемнение
+           для читаемости текста; его и убавляет «Прозрачность» */
+        Grid root = new Grid { LayoutTransform = zoom };
+        card = new Grid { Width = CardW, ClipToBounds = true };
+        /* вокруг обложки — она сама, размытая, и к краям растворяется в стекле; радиус задаётся в меню */
+        glowLayer = new Canvas { IsHitTestVisible = false };
+        glowA = GlowBox(); glowB = GlowBox();
+        glowLayer.Children.Add(glowA); glowLayer.Children.Add(glowB);
+        card.Children.Add(glowLayer);
+        tint = new Rectangle { Fill = new LinearGradientBrush(Color.FromArgb(0x6E, 0x12, 0x14, 0x1A), Color.FromArgb(0xA8, 0x0C, 0x0E, 0x12), 35) };
+        card.Children.Add(tint);
+        frame = new Border { BorderThickness = new Thickness(1), BorderBrush = Ui.Brush(0x2E, 255, 255, 255) };
+        card.Children.Add(frame);
         root.Children.Add(card);
+        card.SizeChanged += (s, e) => ApplyCorners();
+        SourceInitialized += (s, e) =>
+        {
+            hwnd = new WindowInteropHelper(this).Handle;
+            /* без подложки — размытие всего окна силами Windows, а если и его нет — плотный фон, как раньше */
+            if ((under == null || !under.Ok) && !Glass.Enable(hwnd))
+                tint.Fill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
+            ApplyCorners();
+        };
 
         // ---- плеер ----
         player = new Grid { Margin = new Thickness(Pad) };
@@ -263,12 +321,27 @@ sealed class MiniWindow : Window
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         text.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        /* название и сразу за ним значок «открыть в Яндекс Музыке»: сетка прижата влево, поэтому значок стоит
+           вплотную к короткому названию, а длинное обрезается и оставляет ему место */
+        Grid titleRow = new Grid { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0) };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         title = Ui.Label("", 15, Ui.White, FontWeights.SemiBold, Ui.Display);
-        title.Margin = new Thickness(0, 3, 0, 0);
+        openIcon = Ui.Label(Ui.Open, 11, Ui.Faint, FontWeights.Normal, Ui.Icons);
+        openIcon.TextTrimming = TextTrimming.None;
+        openIcon.VerticalAlignment = VerticalAlignment.Center;
+        openIcon.Padding = new Thickness(4, 3, 2, 2);
+        openIcon.Margin = new Thickness(2, 1, 0, 0);
+        openIcon.Background = Brushes.Transparent;
+        openIcon.Cursor = Cursors.Hand;
+        openIcon.Opacity = 0;
+        Ui.Tip(openIcon, "Открыть в Яндекс Музыке");
+        Grid.SetColumn(openIcon, 1);
+        titleRow.Children.Add(title); titleRow.Children.Add(openIcon);
         artist = Ui.Label("", 12.5, Ui.Dim, FontWeights.Normal, Ui.Text);
         artist.Margin = new Thickness(0, 2, 0, 0);
         Grid.SetRow(artist, 1);
-        text.Children.Add(title); text.Children.Add(artist);
+        text.Children.Add(titleRow); text.Children.Add(artist);
 
         progressRow = new Grid();
         Grid.SetRow(progressRow, 3);
@@ -283,14 +356,32 @@ sealed class MiniWindow : Window
         text.Children.Add(progressRow);
         player.Children.Add(text);
 
-        controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 2, 0) };
-        Grid.SetColumn(controls, 3);
+        /* справа: сверху лайк, дизлайк, «поделиться» и меню, снизу — кнопки плеера */
+        Grid rail = new Grid { Margin = new Thickness(8, 0, 0, 0) };
+        Grid.SetColumn(rail, 3);
+        rail.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rail.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, -3, 0, 0) };
+        like = new IconButton(Ui.Heart, 28, 13, false);
+        dislike = new IconButton(Ui.Dislike, 28, 13, false);
+        share = new IconButton(Ui.Share, 28, 13, false);
+        more = new IconButton(Ui.More, 28, 12, false);
+        Ui.Tip(like, "Мне нравится");
+        Ui.Tip(dislike, "Не нравится — сразу следующий трек");
+        Ui.Tip(share, "Поделиться — скопировать ссылку на трек");
+        Ui.Tip(more, "Меню");
+        foreach (IconButton b in new[] { like, dislike, share, more }) { b.Opacity = 0; actions.Children.Add(b); }
+        rail.Children.Add(actions);
+        controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 2, 0) };
+        Grid.SetRow(controls, 2);
         prev = new IconButton(Ui.Prev, 34, 14, false);
         play = new IconButton(Ui.Play, 40, 15, true);
         next = new IconButton(Ui.Next, 34, 14, false);
         play.Margin = new Thickness(4, 0, 4, 0);
         controls.Children.Add(prev); controls.Children.Add(play); controls.Children.Add(next);
-        player.Children.Add(controls);
+        rail.Children.Add(controls);
+        player.Children.Add(rail);
         card.Children.Add(player);
 
         // ---- вход по QR ----
@@ -323,16 +414,29 @@ sealed class MiniWindow : Window
         lt.Children.Add(lTitle); lt.Children.Add(loginLine); lt.Children.Add(loginLink); lt.Children.Add(loginState);
         login.Children.Add(lt);
         card.Children.Add(login);
+        moreLogin = new IconButton(Ui.More, 26, 12, false);
+        moreLogin.HorizontalAlignment = HorizontalAlignment.Right;
+        moreLogin.VerticalAlignment = VerticalAlignment.Top;
+        moreLogin.Margin = new Thickness(0, 5, 6, 0);
+        moreLogin.Opacity = 0;
+        moreLogin.Visibility = Visibility.Collapsed;
+        card.Children.Add(moreLogin);
 
-        // ---- меню ----
-        more = new IconButton(Ui.More, 26, 12, false);
-        more.HorizontalAlignment = HorizontalAlignment.Right;
-        more.VerticalAlignment = VerticalAlignment.Top;
-        more.Margin = new Thickness(0, 5, 6, 0);
-        more.Opacity = 0;
-        card.Children.Add(more);
-        card.MouseEnter += (s, e) => Ui.Fade(more, 1, 150);
-        card.MouseLeave += (s, e) => Ui.Fade(more, 0, 300);
+        // ---- всплывающая подсказка: «ссылка скопирована» и ошибки ----
+        toast = new Border
+        {
+            CornerRadius = new CornerRadius(14), Background = Ui.Brush(0xEB, 0x12, 0x14, 0x19), BorderBrush = Ui.Brush(0x2E, 255, 255, 255),
+            BorderThickness = new Thickness(1), Padding = new Thickness(11, 6, 13, 7), HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Opacity = 0, IsHitTestVisible = false
+        };
+        StackPanel tp = new StackPanel { Orientation = Orientation.Horizontal };
+        toastGlyph = Ui.Label(Ui.Check, 12, Ui.White, FontWeights.Normal, Ui.Icons);
+        toastGlyph.VerticalAlignment = VerticalAlignment.Center;
+        toastGlyph.Margin = new Thickness(0, 1, 7, 0);
+        toastText = Ui.Label("", 12.5, Ui.White, FontWeights.SemiBold, Ui.Text);
+        tp.Children.Add(toastGlyph); tp.Children.Add(toastText);
+        toast.Child = tp;
+        card.Children.Add(toast);
 
         Content = root;
 
@@ -344,7 +448,15 @@ sealed class MiniWindow : Window
             play.Glyph = last.Playing ? Ui.Pause : Ui.Play;
             Send(last.HasTrack ? "playpause" : "play", 0);
         };
+        like.Click += () => Rate(true);
+        dislike.Click += () => Rate(false);
+        share.Click += ShowShare;
         more.Click += () => ShowMenu(more);
+        moreLogin.Click += () => ShowMenu(moreLogin);
+        openIcon.MouseEnter += (s, e) => openIcon.Foreground = Ui.White;
+        openIcon.MouseLeave += (s, e) => openIcon.Foreground = Ui.Faint;
+        openIcon.MouseLeftButtonDown += (s, e) => e.Handled = true;
+        openIcon.MouseLeftButtonUp += (s, e) => { e.Handled = true; OpenTrack(); };
         seek.Moved += () => tCur.Text = Time(seek.Frac * last.Duration);
         seek.Seek += f =>
         {
@@ -352,16 +464,67 @@ sealed class MiniWindow : Window
             clockPos = pos; clockAt = DateTime.UtcNow;
             Send("seek", pos);
         };
-        card.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) { try { DragMove(); } catch { } } };
+        card.MouseLeftButtonDown += (s, e) =>
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            try { DragMove(); } catch { }
+            if (Moved != null) Moved();
+        };
         card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowMenu(null); };
-        card.MouseWheel += (s, e) => Wheel(e.Delta);
+        card.MouseWheel += (s, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) Zoom(scale + Math.Sign(e.Delta) * 0.1);
+            else Wheel(e.Delta);
+        };
+        card.MouseEnter += (s, e) => Hover(true);
+        card.MouseLeave += (s, e) => Hover(false);
+        MouseEnter += (s, e) => { hovered = true; ApplyFade(true); };
+        MouseLeave += (s, e) => { hovered = false; ApplyFade(true); };
+        SizeChanged += (s, e) => KeepCorner();
+        /* размер — за края и углы, пропорции сохраняются */
+        card.PreviewMouseMove += (s, e) =>
+        {
+            if (dragEdge != 0) Resize(e);
+            else card.Cursor = EdgeCursor(EdgeAt(e.GetPosition(card)));
+        };
+        card.MouseLeave += (s, e) => { if (dragEdge == 0) card.Cursor = null; };
+        card.PreviewMouseLeftButtonDown += (s, e) =>
+        {
+            int edge = EdgeAt(e.GetPosition(card));
+            if (edge == 0) return;
+            e.Handled = true;
+            dragEdge = edge; dragScale = scale;
+            dragFrom = ScreenPoint(e);
+            dragRect = new Rect(Left, Top, ActualWidth, ActualHeight);
+            card.CaptureMouse();
+        };
+        card.PreviewMouseLeftButtonUp += (s, e) =>
+        {
+            if (dragEdge == 0) return;
+            e.Handled = true;
+            card.ReleaseMouseCapture();
+        };
+        card.LostMouseCapture += (s, e) =>
+        {
+            if (dragEdge == 0) return;
+            dragEdge = 0;
+            Saved();
+        };
         /* код устарел — клик по панели входа просит новый (раньше, чем окно начнёт перетаскиваться) */
         login.MouseLeftButtonDown += (s, e) => { if (last.Note == "expired" && last.Link.Length == 0) { e.Handled = true; AskLogin(true); } };
         KeyDown += (s, e) =>
         {
-            if (e.Key == Key.Space || e.Key == Key.MediaPlayPause) play.PerformClick();
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
+            else if (ctrl && (e.Key == Key.OemMinus || e.Key == Key.Subtract)) Zoom(scale - 0.1);
+            else if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) Zoom(1);
+            else if (e.Key == Key.Space || e.Key == Key.MediaPlayPause) play.PerformClick();
             else if (e.Key == Key.Right) Send("next", 0);
             else if (e.Key == Key.Left) Send("prev", 0);
+            else if (e.Key == Key.Up) Wheel(120);
+            else if (e.Key == Key.Down) Wheel(-120);
+            else return;
+            e.Handled = true;
         };
 
         /* раз в 200 мс: состояние колонки и позиция (полоса движется на доли пикселя — чаще не нужно) */
@@ -369,16 +532,48 @@ sealed class MiniWindow : Window
         poll.Tick += (s, e) => { Apply(Station.Snap()); Tick(); };
         volHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
         volHide.Tick += (s, e) => { volHide.Stop(); Ui.Fade(volPill, 0, 250); };
+        toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
+        toastHide.Tick += (s, e) => { toastHide.Stop(); Ui.Fade(toast, 0, 300); };
+        LayoutGlow();
         ShowState(new Snapshot { Phase = "search" });
     }
 
     public void Start() { poll.Start(); Apply(Station.Snap()); }
 
-    static Image Blurred()
+    // ---------- свечение обложки ----------
+    static Border GlowBox()
     {
-        Image i = new Image { Stretch = Stretch.UniformToFill, Opacity = 0 };
-        i.Effect = new BlurEffect { Radius = 46, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance };
-        return i;
+        Image i = new Image { Stretch = Stretch.UniformToFill };
+        i.Effect = new BlurEffect { Radius = 34, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance };
+        RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.LowQuality);
+        return new Border { Child = i, Opacity = 0 };
+    }
+
+    // круг с центром в обложке: внутри — размытая обложка, к краю радиуса — прозрачно
+    void LayoutGlow()
+    {
+        glowLayer.Visibility = glow > 0 ? Visibility.Visible : Visibility.Collapsed;
+        double size = Art + glow * 2, c = Pad + Art / 2, inner = Art / size;
+        RadialGradientBrush mask = new RadialGradientBrush();
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(235, 0, 0, 0), inner));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(105, 0, 0, 0), inner + (1 - inner) * 0.45));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
+        mask.Freeze();
+        foreach (Border b in new[] { glowA, glowB })
+        {
+            b.Width = b.Height = size;
+            Canvas.SetLeft(b, c - size / 2);
+            Canvas.SetTop(b, c - size / 2);
+            b.OpacityMask = mask;
+        }
+    }
+
+    void SetGlow(double r, bool save)
+    {
+        glow = r < 4 ? 0 : Clamp(r, 0, MaxGlow);
+        LayoutGlow();
+        if (save) Saved();
     }
 
     static TextBlock TimeLabel()
@@ -397,6 +592,8 @@ sealed class MiniWindow : Window
         return t / 60 + ":" + (t % 60).ToString("00");
     }
 
+    static double Clamp(double v, double lo, double hi) { return Math.Max(lo, Math.Min(hi, v)); }
+
     static void Send(string c, double v) { Task.Run(() => Station.Command(c, v)); }
 
     // ---------- состояние ----------
@@ -411,6 +608,13 @@ sealed class MiniWindow : Window
             clockPos = id != clockId || !s.Playing || !clockPlaying || Math.Abs(diff) > 1.5 ? s.Progress : cur + diff * 0.15;
             clockAt = DateTime.UtcNow; clockPlaying = s.Playing; clockId = id;
             if (s.Cover != coverUri) LoadCover(s.Cover);
+            /* ссылку на новый трек узнаём заранее — «поделиться» и «открыть» срабатывают сразу */
+            if (s.CanRate && s.Id != linkId)
+            {
+                linkId = s.Id;
+                string tid = s.Id, q = s.Artist + " " + s.Title;
+                Task.Run(() => Station.Link(tid, q));
+            }
         }
         if (volume < 0 || (DateTime.UtcNow - volAt).TotalSeconds > 1.5) volume = s.Volume;
         ShowState(s);
@@ -421,10 +625,10 @@ sealed class MiniWindow : Window
     {
         bool linking = s.Phase == "unlinked" || s.Phase == "login";
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
-        login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
+        login.Visibility = moreLogin.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
         if (linking)
         {
-            if (s.Link.Length > 0 && s.Link != qrLink) { qrLink = s.Link; qr.Source = QrImage(s.Link, QrSize - 12, VisualTreeHelper.GetDpi(this).PixelsPerDip); }
+            if (s.Link.Length > 0 && s.Link != qrLink) { qrLink = s.Link; qr.Source = QrImage(s.Link, QrSize - 12, VisualTreeHelper.GetDpi(this).PixelsPerDip * scale); }
             qr.Opacity = s.Link.Length > 0 ? 1 : 0.15;
             loginState.Text = s.Link.Length > 0 ? "Ждём подтверждения…"
                 : s.Note == "expired" ? "Код устарел — нажмите здесь, чтобы получить новый"
@@ -460,6 +664,30 @@ sealed class MiniWindow : Window
             }
         }
         artGlyph.Text = track || s.Phase == "connected" ? Ui.Note : Ui.Speaker;
+        ShowRate(s);
+    }
+
+    // лайк и дизлайк: значок из библиотеки Яндекс Музыки, а сразу после нажатия — то, что нажали
+    void ShowRate(Snapshot s)
+    {
+        bool can = s.HasTrack && s.CanRate;
+        liked = s.Liked; disliked = s.Disliked;
+        if (s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5) { liked = rateLike; disliked = rateDislike; }
+        Visibility v = can ? Visibility.Visible : Visibility.Collapsed;
+        like.Visibility = dislike.Visibility = share.Visibility = openIcon.Visibility = v;
+        like.Glyph = liked ? Ui.HeartFill : Ui.Heart;
+        like.GlyphBrush = liked ? Ui.Love : Ui.White;
+        dislike.GlyphBrush = disliked ? Ui.Love : Ui.White;
+        /* в покое из всех значков видно только красное сердце у любимого трека */
+        bool show = cardHover || (can && liked);
+        if (show != likeShown) { likeShown = show; Ui.Fade(like, show ? 1 : 0, show ? 150 : 300); }
+    }
+
+    void Hover(bool on)
+    {
+        cardHover = on;
+        foreach (UIElement el in new UIElement[] { dislike, share, more, moreLogin, openIcon }) Ui.Fade(el, on ? 1 : 0, on ? 150 : 300);
+        ShowRate(last);
     }
 
     void AskLogin(bool force)
@@ -480,7 +708,7 @@ sealed class MiniWindow : Window
         if (!seek.Dragging) tCur.Text = Time(p);
     }
 
-    // ---------- громкость колесом ----------
+    // ---------- громкость колесом и стрелками ----------
     void Wheel(int delta)
     {
         if (last.Phase != "connected" || volume < 0) return;
@@ -490,6 +718,253 @@ sealed class MiniWindow : Window
         Ui.Fade(volPill, 1, 120);
         volHide.Stop(); volHide.Start();
         if (Math.Abs(volume - volSent) > 0.001) { volSent = volume; Send("volume", volume); }
+    }
+
+    // ---------- лайк, дизлайк, ссылка ----------
+    void Rate(bool isLike)
+    {
+        if (!last.HasTrack || !last.CanRate) return;
+        string id = last.Id;
+        /* лайк снимает дизлайк и наоборот — как в самой Музыке */
+        bool nl = isLike ? !liked : !disliked ? false : liked;
+        bool nd = isLike ? (!liked ? false : disliked) : !disliked;
+        bool on = isLike ? nl : nd;
+        rateId = id; rateLike = nl; rateDislike = nd; rateAt = DateTime.UtcNow;
+        ShowRate(last);
+        if (on) (isLike ? like : dislike).Pulse();
+        Task.Run(() =>
+        {
+            bool ok = Station.Rate(id, isLike ? "likes" : "dislikes", on);
+            if (ok && on && !isLike) Station.Command("next", 0);   // дизлайк — сразу следующий трек
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ok)
+                {
+                    Toast(isLike ? (on ? "Добавлено в «Мне нравится»" : "Убрано из «Мне нравится»")
+                                 : (on ? "Не нравится — включаю следующий" : "Дизлайк снят"), true);
+                    return;
+                }
+                rateAt = DateTime.MinValue;
+                ShowRate(last);
+                Toast("Яндекс Музыка не ответила — попробуйте ещё раз", false);
+            }));
+        });
+    }
+
+    // «Поделиться»: скопировать ссылку или сразу отправить в мессенджер
+    void ShowShare()
+    {
+        if (!last.HasTrack || !last.CanRate) return;
+        string id = last.Id, q = last.Artist + " " + last.Title;
+        string text = last.Artist.Length > 0 ? last.Artist + " — " + last.Title : last.Title;
+        StackPanel items = new StackPanel();
+        items.Children.Add(MenuItem("Скопировать ссылку", null, () => WithLink(id, q, Copy)));
+        items.Children.Add(MenuItem("Отправить в Telegram", null, () => WithLink(id, q, link =>
+            Station.Open("https://t.me/share/url?url=" + Uri.EscapeDataString(link) + "&text=" + Uri.EscapeDataString(text)))));
+        items.Children.Add(MenuItem("Отправить во ВКонтакте", null, () => WithLink(id, q, link =>
+            Station.Open("https://vk.com/share.php?url=" + Uri.EscapeDataString(link)))));
+        items.Children.Add(MenuItem("Отправить в WhatsApp", null, () => WithLink(id, q, link =>
+            Station.Open("https://wa.me/?text=" + Uri.EscapeDataString(text + " " + link)))));
+        OpenPopup(MenuBox(items), share);
+    }
+
+    void WithLink(string id, string q, Action<string> act)
+    {
+        Task.Run(() =>
+        {
+            string link = Station.Link(id, q);
+            Dispatcher.BeginInvoke(new Action(() => act(link)));
+        });
+    }
+
+    // буфер обмена бывает занят другой программой — WPF сам повторяет попытки около секунды
+    void Copy(string link)
+    {
+        try
+        {
+            Clipboard.SetDataObject(link, true);
+            Toast("Ссылка на трек скопирована", true);
+            Station.Log("поделиться: ссылка скопирована");
+        }
+        catch (Exception e)
+        {
+            Toast("Буфер обмена занят — попробуйте ещё раз", false);
+            Station.Log("поделиться: " + e.Message);
+        }
+    }
+
+    void OpenTrack()
+    {
+        if (!last.HasTrack || !last.CanRate) return;
+        string id = last.Id, q = last.Artist + " " + last.Title;
+        Task.Run(() => Station.Open(Station.Link(id, q)));
+    }
+
+    void Toast(string text, bool ok)
+    {
+        toastGlyph.Text = ok ? Ui.Check : Ui.Warning;
+        toastText.Text = text;
+        Ui.Fade(toast, 1, 140);
+        toastHide.Stop(); toastHide.Start();
+    }
+
+    // ---------- размер и прозрачность ----------
+    // скругление рамки, затемнения и свечения; подложка с размытием повторяет его в точках экрана
+    void ApplyCorners()
+    {
+        bool square = hwnd != IntPtr.Zero && (under == null || !under.Ok);   // размыт весь прямоугольник — углы прямые
+        double r = square ? 0 : radius;
+        frame.CornerRadius = new CornerRadius(r);
+        tint.RadiusX = tint.RadiusY = r;
+        card.Clip = r > 0 ? new RectangleGeometry(new Rect(0, 0, card.ActualWidth, card.ActualHeight), r, r) : null;
+        SyncGlass();
+    }
+
+    void SetRadius(double r, bool save)
+    {
+        radius = Math.Round(Clamp(r, 0, MaxRadius));
+        ApplyCorners();
+        if (save) Saved();
+    }
+
+    // подложка — окно-владелец виджета: Windows всегда держит виджет над ней
+    public void AttachGlass()
+    {
+        under = new Backdrop { Topmost = Topmost };
+        under.Show();
+        if (!under.Ok) { under.Close(); under = null; return; }
+        Owner = under;
+        LocationChanged += (s, e) => SyncGlass();
+        SizeChanged += (s, e) => SyncGlass();
+        IsVisibleChanged += (s, e) => { if (IsVisible) { under.Show(); SyncGlass(); } else under.Hide(); };
+        Closed += (s, e) => under.Close();
+    }
+
+    void SyncGlass()
+    {
+        if (under == null || !under.Ok || !IsLoaded) return;
+        under.Topmost = Topmost;
+        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), radius * scale);
+    }
+
+    void Saved() { if (LookChanged != null) LookChanged(); }
+
+    public void SetLook(double k, double t, double g, double r)
+    {
+        radius = Math.Round(Clamp(r, 0, MaxRadius));
+        glow = Clamp(g, 0, MaxGlow);
+        LayoutGlow();
+        scale = Math.Round(Clamp(k, MinScale, MaxScale) * 100) / 100;
+        zoom.ScaleX = zoom.ScaleY = scale;
+        ApplyCorners();
+        fade = Clamp(t, 0, MaxFade);
+        ApplyFade(false);
+    }
+
+    void Zoom(double k)
+    {
+        k = Math.Round(Clamp(k, MinScale, MaxScale) * 10) / 10;
+        if (Math.Abs(k - scale) < 0.001) return;
+        /* растём от ближнего к краю экрана угла: у правого нижнего края окно увеличивается влево и вверх */
+        if (IsVisible)
+        {
+            Rect area = WorkArea();
+            anchorRight = Left + ActualWidth / 2 > area.Left + area.Width / 2;
+            anchorBottom = Top + ActualHeight / 2 > area.Top + area.Height / 2;
+            anchorX = Left + ActualWidth; anchorY = Top + ActualHeight;
+            anchorPending = true;
+        }
+        scale = k;
+        zoom.ScaleX = zoom.ScaleY = k;
+        ApplyCorners();
+        qrLink = "";   // код входа перерисуется под новый масштаб и останется чётким
+        Saved();
+    }
+
+    void KeepCorner()
+    {
+        if (!anchorPending) return;
+        anchorPending = false;
+        if (anchorRight) Left = anchorX - ActualWidth;
+        if (anchorBottom) Top = anchorY - ActualHeight;
+    }
+
+    Rect WorkArea()
+    {
+        try
+        {
+            System.Drawing.Rectangle r = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle).WorkingArea;
+            Matrix m = PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
+            return new Rect(m.Transform(new Point(r.Left, r.Top)), m.Transform(new Point(r.Right, r.Bottom)));
+        }
+        catch { return SystemParameters.WorkArea; }
+    }
+
+    void SetFade(double t, bool save)
+    {
+        fade = Clamp(t, 0, MaxFade);
+        ApplyFade(false);
+        if (save) Saved();
+    }
+
+    // прозрачность — это сколько затемнения поверх размытого фона; текст и кнопки всегда чёткие
+    void ApplyFade(bool animate)
+    {
+        double to = hovered ? 1 : 1 - fade;
+        if (animate) tint.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(hovered ? 160 : 450)) { EasingFunction = new QuadraticEase() });
+        else Ui.Show(tint, to);
+    }
+
+    // ---------- размер за края и углы ----------
+    int EdgeAt(Point p)
+    {
+        double w = card.ActualWidth, h = card.ActualHeight, c = Grip * 2.5;
+        if (p.X < 0 || p.Y < 0 || p.X > w || p.Y > h) return 0;
+        int e = 0;
+        if (p.X < Grip) e |= 1; else if (p.X > w - Grip) e |= 2;
+        if (p.Y < Grip) e |= 4; else if (p.Y > h - Grip) e |= 8;
+        /* у угла хватаемся сразу за оба края, даже если мышь чуть дальше от одного из них */
+        if ((e & 3) != 0 && (p.Y < c || p.Y > h - c)) e |= p.Y < c ? 4 : 8;
+        if ((e & 12) != 0 && (p.X < c || p.X > w - c)) e |= p.X < c ? 1 : 2;
+        return e;
+    }
+
+    static Cursor EdgeCursor(int e)
+    {
+        switch (e)
+        {
+            case 1: case 2: return Cursors.SizeWE;
+            case 4: case 8: return Cursors.SizeNS;
+            case 5: case 10: return Cursors.SizeNWSE;
+            case 6: case 9: return Cursors.SizeNESW;
+            default: return null;
+        }
+    }
+
+    Point ScreenPoint(MouseEventArgs e)
+    {
+        Point p = PointToScreen(e.GetPosition(this));
+        PresentationSource src = PresentationSource.FromVisual(this);
+        return src != null ? src.CompositionTarget.TransformFromDevice.Transform(p) : p;
+    }
+
+    void Resize(MouseEventArgs e)
+    {
+        Point p = ScreenPoint(e);
+        double dx = p.X - dragFrom.X, dy = p.Y - dragFrom.Y, w = dragRect.Width, h = dragRect.Height;
+        double fx = (dragEdge & 2) != 0 ? (w + dx) / w : (dragEdge & 1) != 0 ? (w - dx) / w : 0;
+        double fy = (dragEdge & 8) != 0 ? (h + dy) / h : (dragEdge & 4) != 0 ? (h - dy) / h : 0;
+        double f = fx != 0 && fy != 0 ? Math.Max(fx, fy) : fx != 0 ? fx : fy;
+        double k = Clamp(dragScale * f, MinScale, MaxScale);
+        if (Math.Abs(k - scale) < 0.002) return;
+        /* противоположный край стоит на месте */
+        anchorRight = (dragEdge & 1) != 0; anchorBottom = (dragEdge & 4) != 0;
+        anchorX = dragRect.Right; anchorY = dragRect.Bottom;
+        anchorPending = anchorRight || anchorBottom;
+        scale = k;
+        zoom.ScaleX = zoom.ScaleY = k;
+        ApplyCorners();
+        qrLink = "";
     }
 
     // ---------- обложка ----------
@@ -521,19 +996,19 @@ sealed class MiniWindow : Window
     public void SetCover(BitmapSource img)
     {
         Image art = artFront ? artB : artA, artOld = artFront ? artA : artB;
-        Image bg = artFront ? bgB : bgA, bgOld = artFront ? bgA : bgB;
-        art.Source = img; bg.Source = img;
+        Border g = artFront ? glowB : glowA, gOld = artFront ? glowA : glowB;
+        art.Source = img; ((Image)g.Child).Source = img;
         Panel.SetZIndex(art, 2); Panel.SetZIndex(artOld, 1);
-        Panel.SetZIndex(bg, 2); Panel.SetZIndex(bgOld, 1);
-        art.Opacity = 0; bg.Opacity = 0;
-        Ui.Fade(art, 1, 450); Ui.Fade(bg, 1, 600);
+        Panel.SetZIndex(g, 2); Panel.SetZIndex(gOld, 1);
+        art.Opacity = 0; g.Opacity = 0;
+        Ui.Fade(art, 1, 450); Ui.Fade(g, 1, 650);
         artFront = !artFront;
         seek.Accent = AccentOf(img);
     }
 
     void ClearCover()
     {
-        Ui.Fade(artA, 0, 300); Ui.Fade(artB, 0, 300); Ui.Fade(bgA, 0, 400); Ui.Fade(bgB, 0, 400);
+        Ui.Fade(artA, 0, 300); Ui.Fade(artB, 0, 300); Ui.Fade(glowA, 0, 400); Ui.Fade(glowB, 0, 400);
         seek.Accent = Colors.White;
     }
 
@@ -578,7 +1053,7 @@ sealed class MiniWindow : Window
         return Color.FromRgb((byte)((r + m) * 255), (byte)((g + m) * 255), (byte)((b + m) * 255));
     }
 
-    // код с целым числом экранных пикселей на модуль — чётко на любом масштабе экрана
+    // код с целым числом экранных пикселей на модуль — чётко на любом масштабе экрана и виджета
     static BitmapSource QrImage(string text, double dip, double pixelsPerDip)
     {
         bool[,] m = Qr.Encode(text);
@@ -597,25 +1072,12 @@ sealed class MiniWindow : Window
     }
 
     // ---------- меню ----------
-    Popup menu;
-    void ShowMenu(UIElement anchor)
+    Popup menu;    // открытое меню — общее или «Поделиться»
+    void ShowMenu(UIElement anchor) { OpenPopup(BuildMenu(), anchor); }
+
+    void OpenPopup(Border box, UIElement anchor)
     {
         if (menu != null) menu.IsOpen = false;
-        StackPanel items = new StackPanel();
-        items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = !Topmost; if (TopmostChanged != null) TopmostChanged(Topmost); }));
-        bool auto = GetAutostart != null && GetAutostart();
-        items.Children.Add(MenuItem("Запускать вместе с Windows", auto, () => { if (SetAutostart != null) SetAutostart(!auto); }));
-        items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
-        items.Children.Add(new Border { Height = 1, Background = Ui.Brush(0x22, 255, 255, 255), Margin = new Thickness(10, 4, 10, 4) });
-        if (last.Phase != "unlinked" && last.Phase != "login")
-            items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
-        items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
-        Border box = new Border
-        {
-            Background = Ui.Brush(0xF2, 0x1C, 0x1E, 0x25), CornerRadius = new CornerRadius(12), Padding = new Thickness(4),
-            BorderBrush = Ui.Brush(0x26, 255, 255, 255), BorderThickness = new Thickness(1), Child = items, Margin = new Thickness(10)
-        };
-        box.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Opacity = 0.45 };
         menu = new Popup
         {
             Child = box, AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade,
@@ -624,10 +1086,116 @@ sealed class MiniWindow : Window
         menu.IsOpen = true;
     }
 
+    public Border BuildMenu()
+    {
+        StackPanel items = new StackPanel();
+        bool linked = last.Phase != "unlinked" && last.Phase != "login";
+        items.Children.Add(FadeRow());
+        items.Children.Add(GlowRow());
+        if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
+        if (Math.Abs(scale - 1) > 0.01)
+            items.Children.Add(MenuItem("Обычный размер (сейчас " + Ui.Percent(scale) + ")", null, () => Zoom(1)));
+        items.Children.Add(Rule());
+        items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
+        bool auto = GetAutostart != null && GetAutostart();
+        items.Children.Add(MenuItem("Запускать вместе с Windows", auto, () => { if (SetAutostart != null) SetAutostart(!auto); }));
+        items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
+        items.Children.Add(Rule());
+        if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
+        items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
+        if (linked && last.Account.Length > 0)
+        {
+            /* куда уходят лайки — чтобы не искать их в другом аккаунте Музыки */
+            TextBlock acc = Ui.Label("Аккаунт Яндекса: " + last.Account, 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+            acc.Margin = new Thickness(26, 4, 12, 6);
+            items.Children.Add(acc);
+        }
+        return MenuBox(items);
+    }
+
+    static Border MenuBox(UIElement items)
+    {
+        Border box = new Border
+        {
+            Background = Ui.Brush(0xF2, 0x1C, 0x1E, 0x25), CornerRadius = new CornerRadius(12), Padding = new Thickness(4),
+            BorderBrush = Ui.Brush(0x26, 255, 255, 255), BorderThickness = new Thickness(1), Child = items, Margin = new Thickness(10)
+        };
+        box.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Opacity = 0.45 };
+        return box;
+    }
+
+    static UIElement Rule() { return new Border { Height = 1, Background = Ui.Brush(0x22, 255, 255, 255), Margin = new Thickness(10, 4, 10, 4) }; }
+
+    // «Прозрачность» с ползунком: фон меняется сразу, пока тянете
+    UIElement FadeRow()
+    {
+        StackPanel p = new StackPanel { Margin = new Thickness(26, 6, 12, 6) };
+        Grid head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        TextBlock t = Ui.Label("Прозрачность", 13, Ui.White, FontWeights.Normal, Ui.Text);
+        TextBlock val = Ui.Label(Ui.Percent(fade), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
+        Grid.SetColumn(val, 1);
+        head.Children.Add(t); head.Children.Add(val);
+        SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        bar.Set(fade / MaxFade);
+        bar.Moved += () => { SetFade(bar.Frac * MaxFade, false); val.Text = Ui.Percent(fade); };
+        bar.Seek += f => { SetFade(f * MaxFade, true); val.Text = Ui.Percent(fade); };
+        TextBlock hint = Ui.Label("Под мышью фон снова плотный", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        hint.Margin = new Thickness(0, 1, 0, 0);
+        p.Children.Add(head); p.Children.Add(bar); p.Children.Add(hint);
+        return p;
+    }
+
+    // «Свечение обложки»: радиус размытой обложки вокруг неё; в начале шкалы — выключено
+    UIElement GlowRow()
+    {
+        StackPanel p = new StackPanel { Margin = new Thickness(26, 2, 12, 6) };
+        Grid head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        TextBlock t = Ui.Label("Свечение обложки", 13, Ui.White, FontWeights.Normal, Ui.Text);
+        TextBlock val = Ui.Label(GlowText(), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
+        Grid.SetColumn(val, 1);
+        head.Children.Add(t); head.Children.Add(val);
+        SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        bar.Set(glow / MaxGlow);
+        bar.Moved += () => { SetGlow(bar.Frac * MaxGlow, false); val.Text = GlowText(); };
+        bar.Seek += f => { SetGlow(f * MaxGlow, true); val.Text = GlowText(); };
+        TextBlock hint = Ui.Label("Радиус размытой обложки вокруг неё", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        hint.Margin = new Thickness(0, 1, 0, 0);
+        p.Children.Add(head); p.Children.Add(bar); p.Children.Add(hint);
+        return p;
+    }
+
+    string GlowText() { return glow > 0 ? Ui.Percent(glow / MaxGlow) : "выкл"; }
+
+    // «Скругление углов» — от прямых до 28; 20 — как в первой версии
+    UIElement RadiusRow()
+    {
+        StackPanel p = new StackPanel { Margin = new Thickness(26, 2, 12, 6) };
+        Grid head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        TextBlock t = Ui.Label("Скругление углов", 13, Ui.White, FontWeights.Normal, Ui.Text);
+        TextBlock val = Ui.Label(((int)radius).ToString(), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
+        Grid.SetColumn(val, 1);
+        head.Children.Add(t); head.Children.Add(val);
+        SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        bar.Set(radius / MaxRadius);
+        bar.Moved += () => { SetRadius(bar.Frac * MaxRadius, false); val.Text = ((int)radius).ToString(); };
+        bar.Seek += f => { SetRadius(f * MaxRadius, true); val.Text = ((int)radius).ToString(); };
+        p.Children.Add(head); p.Children.Add(bar);
+        return p;
+    }
+
     UIElement MenuItem(string text, bool? check, Action act)
     {
         SolidColorBrush bg = Ui.Brush(0, 255, 255, 255);
-        Grid row = new Grid { Background = bg, MinWidth = 230, Cursor = Cursors.Hand };
+        Grid row = new Grid { Background = bg, MinWidth = 240, Cursor = Cursors.Hand };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         if (check == true)
@@ -644,17 +1212,20 @@ sealed class MiniWindow : Window
         row.Background = Brushes.Transparent;
         wrap.MouseEnter += (s, e) => Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100);
         wrap.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150);
-        wrap.MouseLeftButtonUp += (s, e) => { menu.IsOpen = false; act(); };
+        wrap.MouseLeftButtonUp += (s, e) => { if (menu != null) menu.IsOpen = false; act(); };
         return wrap;
     }
 
     // ---------- для проверки вида без колонки ----------
-    public void Preview(Snapshot s, BitmapSource cover)
+    public void Preview(Snapshot s, BitmapSource cover, bool hover)
     {
         last = s;
         if (s.HasTrack) { clockPos = s.Progress; clockPlaying = false; }
+        cardHover = hover;
         ShowState(s);
-        if (cover != null) { SetCover(cover); artA.Opacity = artB.Opacity = 1; bgA.Opacity = bgB.Opacity = 1; artA.BeginAnimation(UIElement.OpacityProperty, null); artB.BeginAnimation(UIElement.OpacityProperty, null); bgA.BeginAnimation(UIElement.OpacityProperty, null); bgB.BeginAnimation(UIElement.OpacityProperty, null); }
+        foreach (UIElement el in new UIElement[] { dislike, share, more, moreLogin, openIcon }) Ui.Show(el, hover ? 1 : 0);
+        Ui.Show(like, hover || (s.CanRate && s.Liked) ? 1 : 0);
+        if (cover != null) { SetCover(cover); foreach (UIElement i in new UIElement[] { artA, artB, glowA, glowB }) Ui.Show(i, 1); }
         if (s.HasTrack && s.Duration > 0) { seek.Set(s.Progress / s.Duration); tCur.Text = Time(s.Progress); }
     }
 }
