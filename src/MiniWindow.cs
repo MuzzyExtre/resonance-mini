@@ -195,7 +195,7 @@ sealed class SeekBar : Grid
 
 sealed class MiniWindow : Window
 {
-    const double CardW = 408, Pad = 12, Art = 68, QrSize = 176;
+    const double CardW = 408, MiniW = 272, Pad = 12, Art = 68, QrSize = 176;
     const double MinScale = 0.6, MaxScale = 2, MaxFade = 0.8, Grip = 7;
 
     readonly Grid card, player, login;
@@ -212,7 +212,10 @@ sealed class MiniWindow : Window
     readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText, openIcon, toastGlyph, toastText;
     readonly IconButton prev, play, next, more, moreLogin, like, dislike, share, sound;
     readonly SeekBar seek;
-    readonly StackPanel controls;
+    readonly StackPanel controls, actions;
+    readonly Grid textBox, rail, titleBox;
+    bool mini, miniApplied;        // мини-вид: без позиции, кнопки под названием
+    public bool Mini { get { return mini; } }
     readonly Grid progressRow;
     readonly Border volPill, toast;
     readonly DispatcherTimer poll, volHide, toastHide;
@@ -318,7 +321,7 @@ sealed class MiniWindow : Window
         artBox.Children.Add(volPill);
         player.Children.Add(artBox);
 
-        Grid text = new Grid();
+        Grid text = textBox = new Grid();
         Grid.SetColumn(text, 2);
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -326,7 +329,7 @@ sealed class MiniWindow : Window
         text.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         /* название и сразу за ним значок «открыть в Яндекс Музыке»: сетка прижата влево, поэтому значок стоит
            вплотную к короткому названию, а длинное обрезается и оставляет ему место */
-        Grid titleRow = new Grid { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0) };
+        Grid titleRow = titleBox = new Grid { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0) };
         titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         title = Ui.Label("", 15, Ui.White, FontWeights.SemiBold, Ui.Display);
@@ -360,12 +363,12 @@ sealed class MiniWindow : Window
         player.Children.Add(text);
 
         /* справа: сверху лайк, дизлайк, «поделиться» и меню, снизу — кнопки плеера */
-        Grid rail = new Grid { Margin = new Thickness(8, 0, 0, 0) };
+        rail = new Grid { Margin = new Thickness(8, 0, 0, 0) };
         Grid.SetColumn(rail, 3);
         rail.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         rail.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, -3, 0, 0) };
+        actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, -3, 0, 0) };
         like = new IconButton(Ui.Heart, 28, 13, false);
         dislike = new IconButton(Ui.Dislike, 28, 13, false);
         share = new IconButton(Ui.Share, 28, 13, false);
@@ -439,6 +442,7 @@ sealed class MiniWindow : Window
         toastGlyph.VerticalAlignment = VerticalAlignment.Center;
         toastGlyph.Margin = new Thickness(0, 1, 7, 0);
         toastText = Ui.Label("", 12.5, Ui.White, FontWeights.SemiBold, Ui.Text);
+        toastText.TextWrapping = TextWrapping.Wrap;
         tp.Children.Add(toastGlyph); tp.Children.Add(toastText);
         toast.Child = tp;
         card.Children.Add(toast);
@@ -546,6 +550,58 @@ sealed class MiniWindow : Window
 
     public void Start() { poll.Start(); Apply(Sources.Snap()); }
 
+    // ---------- обычный и мини-вид ----------
+    public void SetMini(bool on, bool save)
+    {
+        mini = on;
+        ShowState(last);
+        if (save) Saved();
+    }
+
+    /* кнопки те же самые, они только переезжают. Экран входа с QR-кодом всегда обычной ширины */
+    void ApplyView(bool linking)
+    {
+        double width = mini && !linking ? MiniW : CardW;
+        if (card.Width != width)
+        {
+            KeepEdge();
+            card.Width = width;
+        }
+        toastText.MaxWidth = width - 70;
+        if (mini == miniApplied) return;
+        miniApplied = mini;
+        actions.Children.Clear(); controls.Children.Clear();
+        rail.Children.Remove(controls); textBox.Children.Remove(controls);
+        if (mini)
+        {
+            foreach (IconButton b in new[] { dislike, prev, play, next, like }) controls.Children.Add(b);
+            textBox.Children.Add(controls);
+            Grid.SetRow(controls, 3);
+            controls.HorizontalAlignment = HorizontalAlignment.Center;
+            controls.Margin = new Thickness(0, 0, 0, -2);
+            controls.LayoutTransform = new ScaleTransform(0.8, 0.8);
+        }
+        else
+        {
+            foreach (IconButton b in new[] { like, dislike, share, sound, more }) actions.Children.Add(b);
+            foreach (IconButton b in new[] { prev, play, next }) controls.Children.Add(b);
+            rail.Children.Add(controls);
+            Grid.SetRow(controls, 2);
+            controls.HorizontalAlignment = HorizontalAlignment.Right;
+            controls.Margin = new Thickness(0, 0, 2, 0);
+            controls.LayoutTransform = Transform.Identity;
+        }
+        rail.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
+        /* в мини-виде справа от названия — место под «⋯», а само оно выше, чтобы вместить кнопки */
+        titleBox.Margin = new Thickness(0, mini ? -3 : 3, mini ? 20 : 0, 0);
+        /* в мини-виде шрифт чуть меньше, чтобы между исполнителем и кнопками оставался зазор */
+        title.FontSize = mini ? 14 : 15;
+        artist.FontSize = mini ? 11.5 : 12.5;
+        artist.Margin = new Thickness(0, mini ? 0 : 2, 0, 0);
+        foreach (IconButton b in new[] { like, dislike }) Ui.Show(b, mini || cardHover ? 1 : 0);
+        likeShown = mini || cardHover;
+    }
+
     // ---------- свечение обложки ----------
     static Border GlowBox()
     {
@@ -637,7 +693,9 @@ sealed class MiniWindow : Window
     {
         bool linking = s.Phase == "unlinked" || s.Phase == "login";
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
-        login.Visibility = moreLogin.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
+        login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
+        moreLogin.Visibility = linking || mini ? Visibility.Visible : Visibility.Collapsed;
+        ApplyView(linking);
         if (linking)
         {
             if (s.Link.Length > 0 && s.Link != qrLink) { qrLink = s.Link; qr.Source = QrImage(s.Link, QrSize - 12, VisualTreeHelper.GetDpi(this).PixelsPerDip * scale); }
@@ -653,7 +711,7 @@ sealed class MiniWindow : Window
         controls.Visibility = sound.Visibility = s.Phase == "connected" ? Visibility.Visible : Visibility.Collapsed;
         sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
         prev.Visibility = next.Visibility = track ? Visibility.Visible : Visibility.Collapsed;
-        progressRow.Visibility = track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
+        progressRow.Visibility = mini ? Visibility.Collapsed : track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
         if (track)
         {
             title.Text = s.Title;
@@ -668,7 +726,7 @@ sealed class MiniWindow : Window
             if (s.Phase == "idle")
             {
                 title.Text = "Включите музыку";
-                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — войдите снова из меню" : "Spotify, Яндекс Браузер или другой плеер";
+                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — войдите снова из меню" : mini ? "Spotify, браузер и другие" : "Spotify, Яндекс Браузер или другой плеер";
             }
             else if (s.Phase == "connected")
             {
@@ -692,19 +750,21 @@ sealed class MiniWindow : Window
         liked = s.Liked; disliked = s.Disliked;
         if (s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5) { liked = rateLike; disliked = rateDislike; }
         Visibility v = can ? Visibility.Visible : Visibility.Collapsed;
-        like.Visibility = dislike.Visibility = share.Visibility = openIcon.Visibility = v;
+        share.Visibility = openIcon.Visibility = v;
+        /* в мини-виде место под лайк и дизлайк остаётся и без них, чтобы плей не прыгал */
+        like.Visibility = dislike.Visibility = !can && mini ? Visibility.Hidden : v;
         like.Glyph = liked ? Ui.HeartFill : Ui.Heart;
         like.GlyphBrush = liked ? Ui.Love : Ui.White;
         dislike.GlyphBrush = disliked ? Ui.Love : Ui.White;
         /* в покое из всех значков видно только красное сердце у любимого трека */
-        bool show = cardHover || (can && liked);
+        bool show = mini || cardHover || (can && liked);
         if (show != likeShown) { likeShown = show; Ui.Fade(like, show ? 1 : 0, show ? 150 : 300); }
     }
 
     void Hover(bool on)
     {
         cardHover = on;
-        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on ? 1 : 0, on ? 150 : 300);
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on || (mini && el == dislike) ? 1 : 0, on ? 150 : 300);
         ShowRate(last);
     }
 
@@ -926,20 +986,23 @@ sealed class MiniWindow : Window
     {
         k = Math.Round(Clamp(k, MinScale, MaxScale) * 10) / 10;
         if (Math.Abs(k - scale) < 0.001) return;
-        /* растём от ближнего к краю экрана угла: у правого нижнего края окно увеличивается влево и вверх */
-        if (IsVisible)
-        {
-            Rect area = WorkArea();
-            anchorRight = Left + ActualWidth / 2 > area.Left + area.Width / 2;
-            anchorBottom = Top + ActualHeight / 2 > area.Top + area.Height / 2;
-            anchorX = Left + ActualWidth; anchorY = Top + ActualHeight;
-            anchorPending = true;
-        }
+        KeepEdge();
         scale = k;
         zoom.ScaleX = zoom.ScaleY = k;
         ApplyCorners();
         qrLink = "";   // код входа перерисуется под новый масштаб и останется чётким
         Saved();
+    }
+
+    /* растём от ближнего к краю экрана угла: у правого нижнего края окно увеличивается влево и вверх */
+    void KeepEdge()
+    {
+        if (!IsVisible) return;
+        Rect area = WorkArea();
+        anchorRight = Left + ActualWidth / 2 > area.Left + area.Width / 2;
+        anchorBottom = Top + ActualHeight / 2 > area.Top + area.Height / 2;
+        anchorX = Left + ActualWidth; anchorY = Top + ActualHeight;
+        anchorPending = true;
     }
 
     void KeepCorner()
@@ -1154,6 +1217,7 @@ sealed class MiniWindow : Window
         bool linked = Sources.Linked(station);
         AddSources(items, linked);
         items.Children.Add(Rule());
+        items.Children.Add(MenuItem("Мини-вид — только обложка и кнопки", mini, () => SetMini(!mini, true)));
         items.Children.Add(FadeRow());
         items.Children.Add(GlowRow());
         if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
@@ -1324,8 +1388,8 @@ sealed class MiniWindow : Window
         if (s.HasTrack) { clockPos = s.Progress; clockPlaying = false; }
         cardHover = hover;
         ShowState(s);
-        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover ? 1 : 0);
-        Ui.Show(like, hover || (s.CanRate && s.Liked) ? 1 : 0);
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover || (mini && el == dislike) ? 1 : 0);
+        Ui.Show(like, mini || hover || (s.CanRate && s.Liked) ? 1 : 0);
         if (cover != null) { SetCover(cover); foreach (UIElement i in new UIElement[] { artA, artB, glowA, glowB }) Ui.Show(i, 1); }
         if (s.HasTrack && s.Duration > 0) { seek.Set(s.Progress / s.Duration); tCur.Text = Time(s.Progress); }
     }

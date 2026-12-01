@@ -19,7 +19,7 @@ using WinForms = System.Windows.Forms;
 sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
-    public bool Top = true;
+    public bool Top = true, Mini;
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -40,6 +40,7 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("mini")) s.Mini = d["mini"] is bool && (bool)d["mini"];
                 if (d.ContainsKey("source")) s.Source = d["source"] as string ?? "";
                 if (d.ContainsKey("scale")) s.Scale = Convert.ToDouble(d["scale"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("fade")) s.Fade = Convert.ToDouble(d["fade"], CultureInfo.InvariantCulture);
@@ -56,6 +57,7 @@ sealed class Settings
         Dictionary<string, object> d = new Dictionary<string, object>();
         if (!double.IsNaN(X)) { d["x"] = Math.Round(X); d["y"] = Math.Round(Y); }
         d["top"] = Top;
+        d["mini"] = Mini;
         d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
         d["fade"] = Math.Round(Fade, 2);
@@ -101,6 +103,7 @@ static class App
             Settings set = Settings.Load();
             MiniWindow w = new MiniWindow { Topmost = set.Top };
             w.SetLook(set.Scale, set.Fade, set.Glow, set.Radius);
+            w.SetMini(set.Mini, false);
             Place(w, set);
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
@@ -118,7 +121,7 @@ static class App
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Save(); };
             w.LocationChanged += (s, e) => { set.X = w.Left; set.Y = w.Top; };
             w.Moved = () => set.Save();   // место сохраняется сразу, а не только при выходе
             w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
@@ -162,7 +165,7 @@ static class App
         };
     }
 
-    // состояние для проверки вида: playing | paused | long | idle | login | search | notfound | menu (+liked, +hover)
+    // состояние для проверки вида: playing | paused | long | idle | login | search | notfound | menu (+liked, +hover, +mini)
     static Snapshot Sample(string full)
     {
         Snapshot s = new Snapshot { Phase = "connected", Name = "Станция Мини", Volume = 0.4, Account = "example.login" };
@@ -203,6 +206,7 @@ static class App
         Snapshot s = Sample(full);
         w.SetLook(args.Length > 4 ? double.Parse(args[4], CultureInfo.InvariantCulture) : 1, 0, args.Length > 5 ? double.Parse(args[5], CultureInfo.InvariantCulture) : 70, 20);
         BitmapSource cover = Picture(args.Length > 3 ? args[3] : null);
+        if (full.Contains("+mini")) w.SetMini(true, false);
         w.Preview(s, s.HasTrack ? cover : null, hover);
         FrameworkElement root;
         if (state == "menu") root = w.BuildMenu();
