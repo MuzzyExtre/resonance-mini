@@ -199,6 +199,7 @@ sealed class MiniWindow : Window
     const double MinScale = 0.6, MaxScale = 2, MaxFade = 0.8, Grip = 7;
 
     readonly Grid card, player, login;
+    Grid art;
     readonly Image artA, artB, qr;
     readonly Rectangle tint;
     readonly Border frame, glowA, glowB;
@@ -214,8 +215,24 @@ sealed class MiniWindow : Window
     readonly SeekBar seek;
     readonly StackPanel controls, actions;
     readonly Grid textBox, rail, titleBox;
-    bool mini, miniApplied;        // мини-вид: без позиции, кнопки под названием
+    bool mini, compactApplied;     // мини-вид: без позиции, кнопки под названием
     public bool Mini { get { return mini; } }
+
+    /* оверлей: в покое только обложка, под мышью раскрывается в мини-вид. Обложка при этом стоит на месте:
+       в правой половине экрана панель выезжает влево (mirrored), в левой — вправо */
+    /* окно оверлея всегда размером с раскрытую панель и при раскрытии не двигается — поэтому плавно. В покое
+       видна только обложка, остальное прозрачно и пропускает мышь */
+    bool overlay, open, mirrored, docked, animating, redock;
+    int layoutKey = -1, away;
+    double reveal, revealFrom, revealTo;   // 0 — только обложка, 1 — панель раскрыта
+    readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+    Rect shown;                    // видимая часть окна оверлея
+    double shownRadius;
+    DispatcherTimer watch;
+    const double OpenMs = 300, CloseMs = 240, FullH = Art + Pad * 2;
+    public bool Overlay { get { return overlay; } }
+    bool Compact { get { return mini || overlay; } }
+    bool Folding { get { return overlay && login.Visibility != Visibility.Visible; } }   // экран входа — обычное окно
     readonly Grid progressRow;
     readonly Border volPill, toast;
     readonly DispatcherTimer poll, volHide, toastHide;
@@ -298,7 +315,7 @@ sealed class MiniWindow : Window
         player.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         player.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        Grid artBox = new Grid { Width = Art, Height = Art };
+        Grid artBox = art = new Grid { Width = Art, Height = Art };
         artBox.Clip = new RectangleGeometry(new Rect(0, 0, Art, Art), 12, 12);
         artBox.Children.Add(new Border { Background = Ui.Brush(0x24, 255, 255, 255) });
         artGlyph = Ui.Label(Ui.Note, 26, Ui.Faint, FontWeights.Normal, Ui.Icons);
@@ -478,6 +495,7 @@ sealed class MiniWindow : Window
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
             try { DragMove(); } catch { }
+            if (docked) Dock(Home);
             if (Moved != null) Moved();
         };
         card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowMenu(null); };
@@ -486,21 +504,24 @@ sealed class MiniWindow : Window
             if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) Zoom(scale + Math.Sign(e.Delta) * 0.1);
             else Wheel(e.Delta);
         };
-        card.MouseEnter += (s, e) => Hover(true);
+        card.MouseEnter += (s, e) => { Hover(true); Unfold(true); };
+        card.MouseMove += (s, e) => { if (overlay && !open) Unfold(true); };
         card.MouseLeave += (s, e) => Hover(false);
         MouseEnter += (s, e) => { hovered = true; ApplyFade(true); };
         MouseLeave += (s, e) => { hovered = false; ApplyFade(true); };
         SizeChanged += (s, e) => KeepCorner();
+        /* место из настроек — это место обложки: ставим оверлей, когда окно уже на экране */
+        Loaded += (s, e) => { if (Folding && !docked) Dock(new Point(Left, Top)); };
         /* размер — за края и углы, пропорции сохраняются */
         card.PreviewMouseMove += (s, e) =>
         {
             if (dragEdge != 0) Resize(e);
-            else card.Cursor = EdgeCursor(EdgeAt(e.GetPosition(card)));
+            else card.Cursor = Folding && !open ? null : EdgeCursor(EdgeAt(e.GetPosition(card)));
         };
         card.MouseLeave += (s, e) => { if (dragEdge == 0) card.Cursor = null; };
         card.PreviewMouseLeftButtonDown += (s, e) =>
         {
-            int edge = EdgeAt(e.GetPosition(card));
+            int edge = Folding && !open ? 0 : EdgeAt(e.GetPosition(card));
             if (edge == 0) return;
             e.Handled = true;
             dragEdge = edge; dragScale = scale;
@@ -568,53 +589,216 @@ sealed class MiniWindow : Window
     // ---------- обычный и мини-вид ----------
     public void SetMini(bool on, bool save)
     {
+        if (on) LeaveOverlay();
         mini = on;
         ShowState(last);
         if (save) Saved();
     }
 
-    /* кнопки те же самые, они только переезжают. Экран входа с QR-кодом всегда обычной ширины */
-    void ApplyView(bool linking)
+    public void SetOverlay(bool on, bool save)
     {
-        double width = mini && !linking ? MiniW : CardW;
-        if (card.Width != width)
+        if (on == overlay) return;
+        if (on)
         {
-            KeepEdge();
-            card.Width = width;
-        }
-        toastText.MaxWidth = width - 70;
-        if (mini == miniApplied) return;
-        miniApplied = mini;
-        actions.Children.Clear(); controls.Children.Clear();
-        rail.Children.Remove(controls); textBox.Children.Remove(controls);
-        if (mini)
-        {
-            foreach (IconButton b in new[] { dislike, prev, play, next, like }) controls.Children.Add(b);
-            textBox.Children.Add(controls);
-            Grid.SetRow(controls, 3);
-            controls.HorizontalAlignment = HorizontalAlignment.Center;
-            controls.Margin = new Thickness(0, 0, 0, -2);
-            controls.LayoutTransform = new ScaleTransform(0.8, 0.8);
+            /* обложка остаётся у того угла, ближе к которому стояло окно */
+            Point cover = new Point(Left, Top);
+            if (IsLoaded)
+            {
+                Rect area = WorkArea();
+                if (Left + ActualWidth / 2 > area.Left + area.Width / 2) cover.X = Left + ActualWidth - Art * scale;
+                if (Top + ActualHeight / 2 > area.Top + area.Height / 2) cover.Y = Top + ActualHeight - Art * scale;
+            }
+            mini = false;
+            overlay = true; open = false; docked = false; mirrored = false; reveal = revealTo = 0;
+            Topmost = true;   // оверлей без «поверх всех окон» не имеет смысла
+            if (TopmostChanged != null && save) TopmostChanged(true);
+            ShowState(last);
+            if (IsLoaded) Dock(cover);
         }
         else
         {
-            foreach (IconButton b in new[] { like, dislike, share, sound, more }) actions.Children.Add(b);
-            foreach (IconButton b in new[] { prev, play, next }) controls.Children.Add(b);
-            rail.Children.Add(controls);
-            Grid.SetRow(controls, 2);
-            controls.HorizontalAlignment = HorizontalAlignment.Right;
-            controls.Margin = new Thickness(0, 0, 2, 0);
-            controls.LayoutTransform = Transform.Identity;
+            LeaveOverlay();
+            ShowState(last);
         }
-        rail.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
-        /* в мини-виде справа от названия — место под «⋯», а само оно выше, чтобы вместить кнопки */
-        titleBox.Margin = new Thickness(0, mini ? -3 : 3, mini ? 20 : 0, 0);
-        /* в мини-виде шрифт чуть меньше, чтобы между исполнителем и кнопками оставался зазор */
-        title.FontSize = mini ? 14 : 15;
-        artist.FontSize = mini ? 11.5 : 12.5;
-        artist.Margin = new Thickness(0, mini ? 0 : 2, 0, 0);
-        foreach (IconButton b in new[] { like, dislike }) Ui.Show(b, mini || cardHover ? 1 : 0);
-        likeShown = mini || cardHover;
+        SyncGlass();
+        if (save) Saved();
+    }
+
+    void LeaveOverlay()
+    {
+        if (!overlay) return;
+        if (watch != null) watch.Stop();
+        StopAnimation();
+        overlay = false; open = false; docked = false; mirrored = false; reveal = revealTo = 0;
+        DrawReveal();
+    }
+
+    // место обложки в покое — оно и запоминается
+    public Point Home { get { return docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
+
+    double CoverX { get { return mirrored ? MiniW - Pad - Art : Pad; } }
+
+    /* ставит обложку в заданную точку экрана: в правой половине панель раскрывается влево, в левой — вправо.
+       У самого края обложка отодвигается на ширину поля, чтобы раскрытая панель не уехала за экран */
+    void Dock(Point cover)
+    {
+        double sx = SystemParameters.VirtualScreenLeft, sy = SystemParameters.VirtualScreenTop;
+        cover.X = Clamp(cover.X, sx + Pad * scale, sx + SystemParameters.VirtualScreenWidth - (Art + Pad) * scale);
+        cover.Y = Clamp(cover.Y, sy + Pad * scale, sy + SystemParameters.VirtualScreenHeight - (Art + Pad) * scale);
+        Rect area = WorkArea();
+        bool side = cover.X + Art * scale / 2 > area.Left + area.Width / 2;
+        if (side != mirrored) { mirrored = side; ShowState(last); }
+        UpdateLayout();
+        docked = false;   // пока окно переезжает, место ещё старое
+        Left = cover.X - CoverX * scale; Top = cover.Y - Pad * scale;
+        docked = true;
+        DrawReveal();
+    }
+
+    // раскрыть или свернуть оверлей
+    public void Unfold(bool on)
+    {
+        if (!Folding || !docked || open == on) return;
+        open = on;
+        ShowState(last);
+        revealFrom = reveal; revealTo = on ? 1 : 0;
+        clock.Restart();
+        if (!animating) { animating = true; CompositionTarget.Rendering += Step; }
+        if (!on) { cardHover = false; Hover(false); return; }
+        Hover(true);
+        away = 0;
+        if (watch == null)
+        {
+            watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            watch.Tick += (s, e) => FoldWhenAway();
+        }
+        watch.Start();
+    }
+
+    // кадр анимации — вместе с отрисовкой экрана
+    void Step(object sender, EventArgs e)
+    {
+        /* прерванная на полпути анимация идёт оставшуюся часть пути и за меньшее время */
+        double ms = (revealTo > revealFrom ? OpenMs : CloseMs) * Math.Max(0.35, Math.Abs(revealTo - revealFrom));
+        double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms);
+        double ease = 1 - Math.Pow(1 - t, 3);
+        reveal = revealFrom + (revealTo - revealFrom) * ease;
+        if (t >= 1)
+        {
+            reveal = revealTo;
+            StopAnimation();
+            if (!open && watch != null) watch.Stop();
+        }
+        DrawReveal();
+    }
+
+    void StopAnimation()
+    {
+        if (!animating) return;
+        animating = false;
+        CompositionTarget.Rendering -= Step;
+    }
+
+    static double Mix(double a, double b, double t) { return a + (b - a) * t; }
+
+    // всё, что зависит от того, насколько раскрыта панель: видимая область, рамка, проявление текста и свечения
+    void DrawReveal()
+    {
+        bool part = Folding;
+        double t = part ? reveal : 1;
+        if (part)
+        {
+            shown = new Rect(Mix(CoverX, 0, t), Mix(Pad, 0, t), Mix(Art, MiniW, t), Mix(Art, FullH, t));
+            shownRadius = Mix(Math.Min(radius, 12), radius, t);
+            frame.Margin = new Thickness(shown.X, shown.Y, Math.Max(0, MiniW - shown.Right), Math.Max(0, FullH - shown.Bottom));
+        }
+        else frame.Margin = new Thickness(0);
+        /* текст проявляется, когда панели уже есть где его показать */
+        double words = Clamp((t - 0.3) / 0.7, 0, 1);
+        textBox.Opacity = words;
+        textBox.RenderTransform = part && words < 1 ? new TranslateTransform((mirrored ? 10 : -10) * (1 - words), 0) : Transform.Identity;
+        textBox.IsHitTestVisible = !part || open;
+        glowLayer.Opacity = t;
+        moreLogin.IsHitTestVisible = !part || open;
+        ApplyCorners();
+    }
+
+    /* сворачиваемся, когда мышь ушла: по MouseLeave нельзя — он приходит и пока окно меняет размер.
+       Не сворачиваемся, пока открыто меню, нажата кнопка мыши или видна подсказка */
+    void FoldWhenAway()
+    {
+        bool busy = (menu != null && menu.IsOpen) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None || toastHide.IsEnabled;
+        if (busy || CursorInside()) { away = 0; return; }
+        if (++away >= 3) Unfold(false);
+    }
+
+    bool CursorInside()
+    {
+        if (PresentationSource.FromVisual(this) == null) return false;
+        System.Drawing.Point p = System.Windows.Forms.Cursor.Position;
+        Point a = PointToScreen(new Point(0, 0)), b = PointToScreen(new Point(ActualWidth, ActualHeight));
+        return p.X >= a.X && p.X < b.X && p.Y >= a.Y && p.Y < b.Y;
+    }
+
+    /* кнопки те же самые, они только переезжают. Экран входа с QR-кодом всегда обычной ширины */
+    void ApplyView(bool linking)
+    {
+        bool compact = Compact, flip = overlay && mirrored && !linking, fixedSize = overlay && !linking;
+        double width = linking ? CardW : compact ? MiniW : CardW;
+        if (card.Width != width)
+        {
+            if (!overlay || linking) KeepEdge();
+            card.Width = width;
+        }
+        card.Height = fixedSize ? FullH : double.NaN;
+        toastText.MaxWidth = width - 70;
+        if (compact != compactApplied)
+        {
+            compactApplied = compact;
+            actions.Children.Clear(); controls.Children.Clear();
+            rail.Children.Remove(controls); textBox.Children.Remove(controls);
+            if (compact)
+            {
+                foreach (IconButton b in new[] { dislike, prev, play, next, like }) controls.Children.Add(b);
+                textBox.Children.Add(controls);
+                Grid.SetRow(controls, 3);
+                controls.HorizontalAlignment = HorizontalAlignment.Center;
+                controls.Margin = new Thickness(0, 0, 0, -2);
+                controls.LayoutTransform = new ScaleTransform(0.8, 0.8);
+            }
+            else
+            {
+                foreach (IconButton b in new[] { like, dislike, share, sound, more }) actions.Children.Add(b);
+                foreach (IconButton b in new[] { prev, play, next }) controls.Children.Add(b);
+                rail.Children.Add(controls);
+                Grid.SetRow(controls, 2);
+                controls.HorizontalAlignment = HorizontalAlignment.Right;
+                controls.Margin = new Thickness(0, 0, 2, 0);
+                controls.LayoutTransform = Transform.Identity;
+            }
+            rail.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            artist.Margin = new Thickness(0, compact ? 0 : 2, 0, 0);
+            /* в мини-виде шрифт чуть меньше, чтобы между исполнителем и кнопками оставался зазор */
+            title.FontSize = compact ? 14 : 15;
+            artist.FontSize = compact ? 11.5 : 12.5;
+            foreach (IconButton b in new[] { like, dislike }) Ui.Show(b, compact || cardHover ? 1 : 0);
+            likeShown = compact || cardHover;
+        }
+
+        int key = (compact ? 1 : 0) | (fixedSize ? 2 : 0) | (flip ? 4 : 0);
+        if (key == layoutKey) return;
+        layoutKey = key;
+        /* в мини-виде рядом с названием — место под «⋯», а само оно выше, чтобы вместить кнопки */
+        titleBox.Margin = new Thickness(flip ? 22 : 0, compact ? -3 : 3, compact && !flip ? 20 : 0, 0);
+        moreLogin.HorizontalAlignment = flip ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        moreLogin.Margin = new Thickness(flip ? 6 : 0, 5, flip ? 0 : 6, 0);
+        GridLength fill = new GridLength(1, GridUnitType.Star), cover = new GridLength(Art);
+        player.ColumnDefinitions[0].Width = flip ? fill : cover;
+        player.ColumnDefinitions[2].Width = flip ? cover : fill;
+        Grid.SetColumn(art, flip ? 2 : 0);
+        Grid.SetColumn(textBox, flip ? 0 : 2);
+        LayoutGlow();
+        DrawReveal();
     }
 
     // ---------- свечение обложки ----------
@@ -631,6 +815,7 @@ sealed class MiniWindow : Window
     {
         glowLayer.Visibility = glow > 0 ? Visibility.Visible : Visibility.Collapsed;
         double size = Art + glow * 2, c = Pad + Art / 2, inner = Art / size;
+        double cx = overlay && mirrored ? MiniW - c : c;
         RadialGradientBrush mask = new RadialGradientBrush();
         mask.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0));
         mask.GradientStops.Add(new GradientStop(Color.FromArgb(235, 0, 0, 0), inner));
@@ -640,7 +825,7 @@ sealed class MiniWindow : Window
         foreach (Border b in new[] { glowA, glowB })
         {
             b.Width = b.Height = size;
-            Canvas.SetLeft(b, c - size / 2);
+            Canvas.SetLeft(b, cx - size / 2);
             Canvas.SetTop(b, c - size / 2);
             b.OpacityMask = mask;
         }
@@ -709,8 +894,15 @@ sealed class MiniWindow : Window
         bool linking = s.Phase == "unlinked" || s.Phase == "login";
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
         login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
-        moreLogin.Visibility = linking || mini ? Visibility.Visible : Visibility.Collapsed;
+        moreLogin.Visibility = linking || Compact ? Visibility.Visible : Visibility.Collapsed;
         ApplyView(linking);
+        if (overlay && linking) { redock = true; docked = false; DrawReveal(); }
+        else if (redock)
+        {
+            /* вошли — оверлей снова становится обложкой там, где стояло окно входа */
+            redock = false;
+            Dispatcher.BeginInvoke(new Action(() => { if (overlay && !docked) Dock(new Point(Left, Top)); }));
+        }
         if (linking)
         {
             if (s.Link.Length > 0 && s.Link != qrLink) { qrLink = s.Link; qr.Source = QrImage(s.Link, QrSize - 12, VisualTreeHelper.GetDpi(this).PixelsPerDip * scale); }
@@ -726,7 +918,7 @@ sealed class MiniWindow : Window
         controls.Visibility = sound.Visibility = s.Phase == "connected" ? Visibility.Visible : Visibility.Collapsed;
         sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
         prev.Visibility = next.Visibility = track ? Visibility.Visible : Visibility.Collapsed;
-        progressRow.Visibility = mini ? Visibility.Collapsed : track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
+        progressRow.Visibility = Compact ? Visibility.Collapsed : track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
         if (track)
         {
             title.Text = s.Title;
@@ -741,7 +933,7 @@ sealed class MiniWindow : Window
             if (s.Phase == "idle")
             {
                 title.Text = "Включите музыку";
-                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — войдите снова из меню" : mini ? "Spotify, браузер и другие" : "Spotify, Яндекс Браузер или другой плеер";
+                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — войдите снова из меню" : Compact ? "Spotify, браузер и другие" : "Spotify, Яндекс Браузер или другой плеер";
             }
             else if (s.Phase == "connected")
             {
@@ -767,19 +959,19 @@ sealed class MiniWindow : Window
         Visibility v = can ? Visibility.Visible : Visibility.Collapsed;
         share.Visibility = openIcon.Visibility = v;
         /* в мини-виде место под лайк и дизлайк остаётся и без них, чтобы плей не прыгал */
-        like.Visibility = dislike.Visibility = !can && mini ? Visibility.Hidden : v;
+        like.Visibility = dislike.Visibility = !can && Compact ? Visibility.Hidden : v;
         like.Glyph = liked ? Ui.HeartFill : Ui.Heart;
         like.GlyphBrush = liked ? Ui.Love : Ui.White;
         dislike.GlyphBrush = disliked ? Ui.Love : Ui.White;
         /* в покое из всех значков видно только красное сердце у любимого трека */
-        bool show = mini || cardHover || (can && liked);
+        bool show = Compact || cardHover || (can && liked);
         if (show != likeShown) { likeShown = show; Ui.Fade(like, show ? 1 : 0, show ? 150 : 300); }
     }
 
     void Hover(bool on)
     {
         cardHover = on;
-        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on || (mini && el == dislike) ? 1 : 0, on ? 150 : 300);
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on || (Compact && el == dislike) ? 1 : 0, on ? 150 : 300);
         ShowRate(last);
     }
 
@@ -981,10 +1173,11 @@ sealed class MiniWindow : Window
     void ApplyCorners()
     {
         bool square = hwnd != IntPtr.Zero && (under == null || !under.Ok);   // размыт весь прямоугольник — углы прямые
-        double r = square ? 0 : radius;
+        bool part = Folding;
+        double r = square ? 0 : part ? shownRadius : radius;
         frame.CornerRadius = new CornerRadius(r);
-        tint.RadiusX = tint.RadiusY = r;
-        card.Clip = r > 0 ? new RectangleGeometry(new Rect(0, 0, card.ActualWidth, card.ActualHeight), r, r) : null;
+        tint.RadiusX = tint.RadiusY = part ? 0 : r;   // у оверлея углы даёт обрезка по видимой области
+        card.Clip = part ? new RectangleGeometry(shown, r, r) : r > 0 ? new RectangleGeometry(new Rect(0, 0, card.ActualWidth, card.ActualHeight), r, r) : null;
         SyncGlass();
     }
 
@@ -1012,7 +1205,9 @@ sealed class MiniWindow : Window
     {
         if (under == null || !under.Ok || !IsLoaded) return;
         under.Topmost = Topmost;
-        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), radius * scale);
+        Rect whole = new Rect(0, 0, ActualWidth, ActualHeight);
+        Rect part = Folding ? new Rect(shown.X * scale, shown.Y * scale, shown.Width * scale, shown.Height * scale) : whole;
+        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), part, (Folding ? shownRadius : radius) * scale);
     }
 
     void Saved() { if (LookChanged != null) LookChanged(); }
@@ -1270,6 +1465,7 @@ sealed class MiniWindow : Window
             items.Children.Add(Rule());
         }
         items.Children.Add(MenuItem("Мини-вид — только обложка и кнопки", mini, () => SetMini(!mini, true)));
+        items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => SetOverlay(!overlay, true)));
         items.Children.Add(FadeRow());
         items.Children.Add(GlowRow());
         if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
@@ -1439,9 +1635,11 @@ sealed class MiniWindow : Window
         last = s;
         if (s.HasTrack) { clockPos = s.Progress; clockPlaying = false; }
         cardHover = hover;
+        if (overlay) { open = hover; reveal = revealTo = hover ? 1 : 0; }
         ShowState(s);
-        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover || (mini && el == dislike) ? 1 : 0);
-        Ui.Show(like, mini || hover || (s.CanRate && s.Liked) ? 1 : 0);
+        if (overlay) DrawReveal();
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover || (Compact && el == dislike) ? 1 : 0);
+        Ui.Show(like, Compact || hover || (s.CanRate && s.Liked) ? 1 : 0);
         if (cover != null) { SetCover(cover); foreach (UIElement i in new UIElement[] { artA, artB, glowA, glowB }) Ui.Show(i, 1); }
         if (s.HasTrack && s.Duration > 0) { seek.Set(s.Progress / s.Duration); tCur.Text = Time(s.Progress); }
     }

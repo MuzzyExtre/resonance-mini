@@ -103,16 +103,21 @@ sealed class Backdrop : Window
         catch { Ok = false; }
     }
 
-    // место и размер — как у виджета (в точках WPF), радиус — в точках экрана WPF
-    public void Place(Rect r, double radius)
+    // место и размер — как у виджета (в точках WPF), радиус — в точках экрана WPF. show — какая часть окна
+    // сейчас видна: при раскрытии оверлея окно подложки стоит на месте, растёт только эта область
+    public void Place(Rect r, Rect show, double radius)
     {
         if (!Ok) return;
-        Left = r.Left; Top = r.Top; Width = Math.Max(1, r.Width); Height = Math.Max(1, r.Height);
+        if (Left != r.Left) Left = r.Left;
+        if (Top != r.Top) Top = r.Top;
+        double w = Math.Max(1, r.Width), h = Math.Max(1, r.Height);
+        if (Width != w) Width = w;
+        if (Height != h) Height = h;
         PresentationSource src = PresentationSource.FromVisual(this);
         double kx = src != null ? src.CompositionTarget.TransformToDevice.M11 : 1, ky = src != null ? src.CompositionTarget.TransformToDevice.M22 : 1;
-        System.Numerics.Vector2 size = new System.Numerics.Vector2((float)(r.Width * kx), (float)(r.Height * ky));
-        visual.Size = size;
-        shape.Size = size;
+        visual.Size = new System.Numerics.Vector2((float)(r.Width * kx), (float)(r.Height * ky));
+        shape.Offset = new System.Numerics.Vector2((float)(show.X * kx), (float)(show.Y * ky));
+        shape.Size = new System.Numerics.Vector2((float)(show.Width * kx), (float)(show.Height * ky));
         shape.CornerRadius = new System.Numerics.Vector2((float)(radius * kx), (float)(radius * ky));
     }
 }
