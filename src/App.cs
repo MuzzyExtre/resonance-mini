@@ -1,4 +1,4 @@
-// Resonance Mini — мини-плеер для Яндекс Станции на рабочем столе.
+// Resonance Mini — мини-плеер на рабочем столе: плееры компьютера и, по желанию, Яндекс Станция.
 // Запуск, один экземпляр (повторный запуск показывает окно), значок в трее,
 // настройки (позиция, поверх окон) и автозапуск вместе с Windows
 using System;
@@ -20,6 +20,7 @@ sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true;
+    public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
 
@@ -39,6 +40,7 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("source")) s.Source = d["source"] as string ?? "";
                 if (d.ContainsKey("scale")) s.Scale = Convert.ToDouble(d["scale"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("fade")) s.Fade = Convert.ToDouble(d["fade"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("glow")) s.Glow = Convert.ToDouble(d["glow"], CultureInfo.InvariantCulture);
@@ -54,6 +56,7 @@ sealed class Settings
         Dictionary<string, object> d = new Dictionary<string, object>();
         if (!double.IsNaN(X)) { d["x"] = Math.Round(X); d["y"] = Math.Round(Y); }
         d["top"] = Top;
+        d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
         d["fade"] = Math.Round(Fade, 2);
         d["glow"] = Math.Round(Glow);
@@ -112,6 +115,8 @@ static class App
             tray.ContextMenuStrip = cm;
             tray.Visible = true;
 
+            Sources.Choice = set.Source;
+            w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
             w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Save(); };
             w.LocationChanged += (s, e) => { set.X = w.Left; set.Y = w.Top; };
@@ -135,6 +140,7 @@ static class App
             w.Show();
             w.Start();
             Station.Touch();
+            Players.Start();
             app.Run();
         }
         return 0;
@@ -156,7 +162,7 @@ static class App
         };
     }
 
-    // состояние для проверки вида: playing | paused | long | login | search | notfound | menu (+liked, +hover)
+    // состояние для проверки вида: playing | paused | long | idle | login | search | notfound | menu (+liked, +hover)
     static Snapshot Sample(string full)
     {
         Snapshot s = new Snapshot { Phase = "connected", Name = "Станция Мини", Volume = 0.4, Account = "example.login" };
@@ -172,6 +178,7 @@ static class App
             s.Artist = "Исполнитель с длинным именем, feat. Ещё Один Исполнитель"; s.Duration = 245; s.Progress = 200;
         }
         else if (state == "login") { s.Phase = "login"; s.Link = "https://passport.yandex.ru/am/push/qrsecure?track_id=0123456789abcdef0123456789abcdef&magic=preview"; }
+        else if (state == "idle") { s.Phase = "idle"; }
         else if (state == "search") { s.Phase = "search"; }
         else if (state == "notfound") { s.Phase = "search"; s.Note = "колонка не найдена в домашней сети"; }
         if (s.HasTrack) { s.Id = "33311009"; s.CanRate = true; s.Liked = full.Contains("+liked"); }

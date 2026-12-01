@@ -1,8 +1,10 @@
 // Окно-виджет: обложка, название, исполнитель, позиция и кнопки. Фон карточки — размытое Windows то,
 // что под окном, и затемнение поверх; цвет полосы — из обложки. Перетаскивается мышью, размер меняется
 // за края и углы; колесо и стрелки ↑↓ меняют громкость колонки. Лайк, дизлайк, «поделиться» и меню —
-// справа сверху, появляются при наведении; в меню — прозрачность. Пока не выполнен вход — показывает QR-код
+// справа сверху, появляются при наведении; в меню — прозрачность. QR-код для входа появляется, только когда в меню
+// выбрали «Подключить Яндекс Станцию»
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
@@ -240,6 +242,7 @@ sealed class MiniWindow : Window
     DateTime rateAt = DateTime.MinValue;
 
     public Action<bool> TopmostChanged;
+    public Action<string> SourceChanged;
     public Action LookChanged;
     public double Scale { get { return scale; } }
     public double Fade { get { return fade; } }
@@ -529,7 +532,7 @@ sealed class MiniWindow : Window
 
         /* раз в 200 мс: состояние колонки и позиция (полоса движется на доли пикселя — чаще не нужно) */
         poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        poll.Tick += (s, e) => { Apply(Station.Snap()); Tick(); };
+        poll.Tick += (s, e) => { Apply(Sources.Snap()); Tick(); };
         volHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
         volHide.Tick += (s, e) => { volHide.Stop(); Ui.Fade(volPill, 0, 250); };
         toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
@@ -538,7 +541,7 @@ sealed class MiniWindow : Window
         ShowState(new Snapshot { Phase = "search" });
     }
 
-    public void Start() { poll.Start(); Apply(Station.Snap()); }
+    public void Start() { poll.Start(); Apply(Sources.Snap()); }
 
     // ---------- свечение обложки ----------
     static Border GlowBox()
@@ -594,7 +597,12 @@ sealed class MiniWindow : Window
 
     static double Clamp(double v, double lo, double hi) { return Math.Max(lo, Math.Min(hi, v)); }
 
-    static void Send(string c, double v) { Task.Run(() => Station.Command(c, v)); }
+    // команда уходит тому, что сейчас показано: колонке или плееру на компьютере
+    void Send(string c, double v)
+    {
+        string source = last.Source;
+        Task.Run(() => Sources.Command(source, c, v));
+    }
 
     // ---------- состояние ----------
     void Apply(Snapshot s)
@@ -616,6 +624,7 @@ sealed class MiniWindow : Window
                 Task.Run(() => Station.Link(tid, q));
             }
         }
+        if (s.Source != last.Source) { volAt = DateTime.MinValue; volSent = -1; }   // у нового источника своя громкость
         if (volume < 0 || (DateTime.UtcNow - volAt).TotalSeconds > 1.5) volume = s.Volume;
         ShowState(s);
         last = s;
@@ -652,7 +661,12 @@ sealed class MiniWindow : Window
         {
             if (coverUri.Length > 0) { coverUri = ""; ClearCover(); }
             play.Glyph = Ui.Play;
-            if (s.Phase == "connected")
+            if (s.Phase == "idle")
+            {
+                title.Text = "Включите музыку";
+                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — подключите Станцию в меню" : "Spotify, Яндекс Браузер или другой плеер";
+            }
+            else if (s.Phase == "connected")
             {
                 title.Text = s.Name.Length > 0 ? s.Name : "Яндекс Станция";
                 artist.Text = "Ничего не играет — «Алиса, включи музыку»";
@@ -663,7 +677,7 @@ sealed class MiniWindow : Window
                 artist.Text = s.Note.Length > 0 ? char.ToUpper(s.Note[0]) + s.Note.Substring(1) : "Компьютер и колонка должны быть в одной сети";
             }
         }
-        artGlyph.Text = track || s.Phase == "connected" ? Ui.Note : Ui.Speaker;
+        artGlyph.Text = track || s.Phase == "connected" || s.Phase == "idle" ? Ui.Note : Ui.Speaker;
         ShowRate(s);
     }
 
@@ -977,7 +991,7 @@ sealed class MiniWindow : Window
             BitmapImage img = null;
             try
             {
-                byte[] b = Station.Cover(uri, "400x400");
+                byte[] b = uri.StartsWith("local:") ? Players.Cover(uri) : Station.Cover(uri, "400x400");
                 if (b != null)
                 {
                     img = new BitmapImage();
@@ -1089,7 +1103,10 @@ sealed class MiniWindow : Window
     public Border BuildMenu()
     {
         StackPanel items = new StackPanel();
-        bool linked = last.Phase != "unlinked" && last.Phase != "login";
+        Snapshot station = Station.Snap();
+        bool linked = Sources.Linked(station);
+        AddSources(items, linked);
+        items.Children.Add(Rule());
         items.Children.Add(FadeRow());
         items.Children.Add(GlowRow());
         if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
@@ -1102,15 +1119,52 @@ sealed class MiniWindow : Window
         items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
         items.Children.Add(Rule());
         if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
+        else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить подключение Станции", null, () => ConnectStation(false)));
+        else items.Children.Add(MenuItem("Подключить Яндекс Станцию…", null, () => ConnectStation(true)));
         items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
-        if (linked && last.Account.Length > 0)
+        if (linked && station.Account.Length > 0)
         {
             /* куда уходят лайки — чтобы не искать их в другом аккаунте Музыки */
-            TextBlock acc = Ui.Label("Аккаунт Яндекса: " + last.Account, 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+            TextBlock acc = Ui.Label("Аккаунт Яндекса: " + station.Account, 11, Ui.Faint, FontWeights.Normal, Ui.Text);
             acc.Margin = new Thickness(26, 4, 12, 6);
             items.Children.Add(acc);
         }
         return MenuBox(items);
+    }
+
+    // «Источник»: само выбирает то, что играет, или всегда одно и то же
+    void AddSources(StackPanel items, bool linked)
+    {
+        TextBlock head = Ui.Label("Источник", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        head.Margin = new Thickness(26, 6, 12, 2);
+        items.Children.Add(head);
+        string choice = Sources.Choice;
+        if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;   // Станцию отключили — работает «Авто»
+        List<string> apps = Players.Apps();
+        items.Children.Add(SourceItem("Авто — что сейчас играет", Sources.Auto, choice));
+        if (linked) items.Children.Add(SourceItem("Яндекс Станция", Sources.StationOnly, choice));
+        foreach (string app in apps) items.Children.Add(SourceItem(Players.Title(app), app, choice));
+        /* выбранный плеер сейчас закрыт — оставляем его в списке, чтобы выбор было видно */
+        if (choice != Sources.Auto && choice != Sources.StationOnly && !apps.Contains(choice))
+            items.Children.Add(SourceItem(Players.Title(choice) + " (не запущен)", choice, choice));
+    }
+
+    void ConnectStation(bool on)
+    {
+        Sources.Connecting = on;
+        if (on) loginAsked = DateTime.MinValue;   // код нужен сразу
+        else Station.CancelLogin();
+        Apply(Sources.Snap());
+    }
+
+    UIElement SourceItem(string text, string value, string choice)
+    {
+        return MenuItem(text, choice == value, () =>
+        {
+            Sources.Choice = value;
+            if (SourceChanged != null) SourceChanged(value);
+            Apply(Sources.Snap());
+        });
     }
 
     static Border MenuBox(UIElement items)

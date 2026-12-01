@@ -26,6 +26,7 @@ sealed class Snapshot
 {
     public string Phase = "", Note = "", Account = "", Name = "", Link = "";
     public string Title = "", Artist = "", Id = "", Type = "", Cover = "";
+    public string Source = "";   // "" — Станция, иначе приложение-плеер на компьютере
     public bool Playing, HasTrack, HasNext, HasPrev;
     public bool CanRate, Liked, Disliked;   // трек из Яндекс Музыки: можно лайкнуть, поделиться, открыть
     public double Duration, Progress, Volume;
@@ -200,6 +201,16 @@ static class Station
             }
         }
         return link;
+    }
+
+    // передумали подключать: код больше не ждём
+    public static void CancelLogin()
+    {
+        lock (sync)
+        {
+            loginLink = null;
+            if (xToken == null) { phase = "unlinked"; note = ""; }
+        }
     }
 
     static void PollLogin()
