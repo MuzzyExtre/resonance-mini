@@ -210,6 +210,7 @@ sealed class MiniWindow : Window
     double radius = 20;            // скругление углов; размытый фон даёт подложка Backdrop с тем же скруглением
     Backdrop under;                // null — композиция недоступна, размыт весь прямоугольник окна и углы прямые
     IntPtr hwnd;
+    TopKeeper keeper;
     readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText, openIcon, toastGlyph, toastText;
     readonly IconButton prev, play, next, more, moreLogin, like, dislike, share, sound;
     readonly SeekBar seek;
@@ -311,7 +312,9 @@ sealed class MiniWindow : Window
             if ((under == null || !under.Ok) && !Glass.Enable(hwnd))
                 tint.Fill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
             ApplyCorners();
+            keeper = new TopKeeper(OnTop);
         };
+        Closed += (s, e) => { if (keeper != null) keeper.Dispose(); };
 
         // ---- плеер ----
         player = new Grid { Margin = new Thickness(Pad) };
@@ -1191,6 +1194,15 @@ sealed class MiniWindow : Window
         radius = Math.Round(Clamp(r, 0, MaxRadius));
         ApplyCorners();
         if (save) Saved();
+    }
+
+    /* что держать наверху: подложка, над ней виджет. Пока открыто меню или мышь на виджете, не трогаем —
+       иначе виджет мог бы закрыть собственное меню или подсказку */
+    IntPtr[] OnTop()
+    {
+        if (!Topmost || !IsVisible || IsMouseOver || (menu != null && menu.IsOpen)) return new IntPtr[0];
+        IntPtr glass = under != null && under.Ok ? new WindowInteropHelper(under).Handle : IntPtr.Zero;
+        return new[] { glass, hwnd };
     }
 
     // подложка — окно-владелец виджета: Windows всегда держит виджет над ней
