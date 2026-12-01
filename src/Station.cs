@@ -533,6 +533,32 @@ static class Station
         return Send(p);
     }
 
+    // включить на колонке то, что по ссылке. null — команда отправлена, иначе — что пошло не так
+    public static string PlayLink(MusicLink link)
+    {
+        lock (sync) if (phase != "connected") return "Колонка не подключена";
+        try
+        {
+            string id = link.Id;
+            if (link.Kind == "playlist")
+            {
+                /* колонке нужен плейлист в виде «владелец:номер» — узнаём его у Музыки */
+                Dictionary<string, object> r = Obj(Get(Api(MusicApi + (link.Uuid.Length > 0
+                    ? "/playlist/" + Uri.EscapeDataString(link.Uuid)
+                    : "/users/" + Uri.EscapeDataString(link.User) + "/playlists/" + link.Id)), "result"));
+                string owner = Str(Obj(Get(r, "owner")), "uid"), kind = Str(r, "kind");
+                if (owner.Length == 0 || kind.Length == 0) return "Плейлист не найден или закрыт";
+                id = owner + ":" + kind;
+            }
+            Dictionary<string, object> p = new Dictionary<string, object>();
+            p["command"] = "playMusic"; p["type"] = link.Kind; p["id"] = id;
+            if (!Send(p)) return "Колонка не ответила";
+            Report("по ссылке на колонку: " + link.Kind + " " + id);
+            return null;
+        }
+        catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
+    }
+
     public static Snapshot Snap()
     {
         Snapshot s = new Snapshot();

@@ -522,12 +522,27 @@ sealed class MiniWindow : Window
         };
         /* код устарел — клик по панели входа просит новый (раньше, чем окно начнёт перетаскиваться) */
         login.MouseLeftButtonDown += (s, e) => { if (last.Note == "expired" && last.Link.Length == 0) { e.Handled = true; AskLogin(true); } };
+        /* ссылку на Яндекс Музыку можно перетащить прямо на виджет — она заиграет на Станции */
+        card.AllowDrop = true;
+        card.DragOver += (s, e) =>
+        {
+            e.Handled = true;
+            e.Effects = MusicLink.Parse(DroppedText(e.Data)) != null ? e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link) : DragDropEffects.None;
+        };
+        card.Drop += (s, e) =>
+        {
+            e.Handled = true;
+            string dropped = DroppedText(e.Data);
+            /* сначала отпускаем браузер, из которого тащили */
+            Dispatcher.BeginInvoke(new Action(() => { Activate(); PlayFrom(dropped); }), DispatcherPriority.Background);
+        };
         KeyDown += (s, e) =>
         {
             bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
             if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
             else if (ctrl && (e.Key == Key.OemMinus || e.Key == Key.Subtract)) Zoom(scale - 0.1);
             else if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) Zoom(1);
+            else if (ctrl && e.Key == Key.V) PlayClipboard();
             else if (e.Key == Key.Space || e.Key == Key.MediaPlayPause) play.PerformClick();
             else if (e.Key == Key.Right) Send("next", 0);
             else if (e.Key == Key.Left) Send("prev", 0);
@@ -929,6 +944,38 @@ sealed class MiniWindow : Window
         toastHide.Stop(); toastHide.Start();
     }
 
+    // ---------- включить по ссылке ----------
+    static string DroppedText(IDataObject data)
+    {
+        try { return data.GetData(DataFormats.UnicodeText) as string ?? data.GetData(DataFormats.Text) as string ?? ""; }
+        catch { return ""; }
+    }
+
+    void PlayClipboard()
+    {
+        string text;
+        try { text = Clipboard.GetText(); }
+        catch { Toast("Буфер обмена занят — попробуйте ещё раз", false); return; }
+        PlayFrom(text);
+    }
+
+    // ссылка сразу уходит на колонку
+    void PlayFrom(string text)
+    {
+        MusicLink link = MusicLink.Parse(text);
+        if (link == null) { Toast("Нужна ссылка на Яндекс Музыку", false); return; }
+        if (Station.Snap().Phase != "connected") { Toast("Для этого нужна Яндекс Станция", false); return; }
+        Task.Run(() =>
+        {
+            string error = Station.PlayLink(link);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (error == null) Sources.FollowStation();
+                Toast(error ?? "Включаю " + link.What + " на Станции", error == null);
+            }));
+        });
+    }
+
     // ---------- размер и прозрачность ----------
     // скругление рамки, затемнения и свечения; подложка с размытием повторяет его в точках экрана
     void ApplyCorners()
@@ -1217,6 +1264,11 @@ sealed class MiniWindow : Window
         bool linked = Sources.Linked(station);
         AddSources(items, linked);
         items.Children.Add(Rule());
+        if (station.Phase == "connected")
+        {
+            items.Children.Add(MenuItem("Включить на Станции по ссылке (Ctrl+V)", null, PlayClipboard));
+            items.Children.Add(Rule());
+        }
         items.Children.Add(MenuItem("Мини-вид — только обложка и кнопки", mini, () => SetMini(!mini, true)));
         items.Children.Add(FadeRow());
         items.Children.Add(GlowRow());

@@ -292,6 +292,9 @@ static class Sources
     // Станция — дополнительная: пока в Яндекс не вошли, это обычный плеер без QR-кода
     public static bool Linked(Snapshot station) { return station.Phase != "unlinked" && station.Phase != "login"; }
 
+    // на колонку отправили музыку — в «Авто» показываем её, даже если на компьютере ещё что-то играет
+    public static void FollowStation() { shown = StationOnly; }
+
     // вызывается только из потока окна
     public static Snapshot Snap()
     {
