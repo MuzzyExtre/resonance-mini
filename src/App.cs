@@ -4,7 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -14,12 +16,14 @@ using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
+/* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
+[assembly: AssemblyVersion("1.7.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
-    public bool Top = true, Mini, Overlay;
+    public bool Top = true, Mini, Overlay, AutoUpdate = true;
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -40,6 +44,7 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("autoUpdate")) s.AutoUpdate = !(d["autoUpdate"] is bool) || (bool)d["autoUpdate"];
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
                 if (d.ContainsKey("mini")) s.Mini = d["mini"] is bool && (bool)d["mini"];
                 if (d.ContainsKey("source")) s.Source = d["source"] as string ?? "";
@@ -60,6 +65,7 @@ sealed class Settings
         d["top"] = Top;
         d["mini"] = Mini;
         d["overlay"] = Overlay;
+        d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
         d["fade"] = Math.Round(Fade, 2);
@@ -95,6 +101,10 @@ static class App
         if (args.Length >= 2 && args[0] == "--shot") return Shot(args);
         if (args.Length >= 3 && args[0] == "--live") return Live(args);
 
+        /* запущены обновлением: ждём, пока прежняя копия закроется и освободит место */
+        bool updated = args.Length >= 2 && args[0] == "--updated";
+        if (updated) WaitExit(args[1]);
+
         bool created;
         using (Mutex single = new Mutex(true, "Local\\ResonanceMini", out created))
         using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\ResonanceMini.Show"))
@@ -127,6 +137,8 @@ static class App
             w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Save(); };
             w.LocationChanged += (s, e) => { Point at = w.Home; set.X = at.X; set.Y = at.Y; };
             w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.Save(); };   // место сохраняется сразу, а не только при выходе
+            w.GetAutoUpdate = () => set.AutoUpdate;
+            w.SetAutoUpdate = on => { set.AutoUpdate = on; set.Save(); };
             w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
             w.SetAutostart = on => { try { Autostart = on; } catch { } };
             w.Quit = () => app.Shutdown();
@@ -147,9 +159,93 @@ static class App
             w.Start();
             Station.Touch();
             Players.Start();
+            string self = Assembly.GetExecutingAssembly().Location;
+            Updater.CleanUp(self);
+            if (updated) tray.ShowBalloonTip(3000, "Resonance Mini", "Обновлено до версии " + Updater.Current, WinForms.ToolTipIcon.None);
+            StartUpdates(app, w, tray, set, self);
             app.Run();
         }
         return 0;
+    }
+
+    static void WaitExit(string pid)
+    {
+        try
+        {
+            using (Process old = Process.GetProcessById(int.Parse(pid, CultureInfo.InvariantCulture))) old.WaitForExit(20000);
+        }
+        catch { }   // уже закрылась
+    }
+
+    /* автообновление: первая проверка через 20 секунд после запуска, дальше раз в 6 часов. Выключено в меню —
+       сами не проверяем; «Проверить обновления» работает всегда */
+    static void StartUpdates(Application app, MiniWindow w, WinForms.NotifyIcon tray, Settings set, string self)
+    {
+        DateTime next = DateTime.UtcNow.AddSeconds(20);
+        Action<bool> check = byHand =>
+        {
+            if (!Updater.TryBegin()) return;
+            if (byHand) w.Notify("Проверяю обновления…", true);
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                Release found = null;
+                byte[] file = null;
+                string error = null;
+                try
+                {
+                    found = Updater.Check();
+                    if (found != null) file = Updater.Download(found);
+                }
+                catch (Exception e) { error = e.Message; Station.Log("обновление: " + e.Message); }
+                w.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (file == null)
+                    {
+                        Updater.End();
+                        if (byHand) w.Notify(error != null ? "Не удалось проверить обновления" : "У вас последняя версия", error == null);
+                        return;
+                    }
+                    /* пока пользуются виджетом, не перезапускаемся; выключили автообновление — не ставим */
+                    System.Windows.Threading.DispatcherTimer wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                    wait.Tick += (s, e) =>
+                    {
+                        if (!byHand && !set.AutoUpdate) { wait.Stop(); Updater.End(); return; }
+                        if (!byHand && w.InUse) return;
+                        wait.Stop();
+                        Install(app, w, tray, self, found, file);
+                    };
+                    wait.Start();
+                }));
+            });
+        };
+        w.CheckUpdates = () => check(true);
+        System.Windows.Threading.DispatcherTimer timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timer.Tick += (s, e) =>
+        {
+            if (!set.AutoUpdate || DateTime.UtcNow < next) return;
+            next = DateTime.UtcNow.AddHours(6);
+            check(false);
+        };
+        timer.Start();
+    }
+
+    static void Install(Application app, MiniWindow w, WinForms.NotifyIcon tray, string self, Release release, byte[] file)
+    {
+        try
+        {
+            Updater.Replace(file, self, release.Version);
+            try { Process.Start(self, "--updated " + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)); }
+            catch { Updater.Restore(self); throw; }
+            Station.Log("обновление: поставлена версия " + release.Version);
+            app.Shutdown();
+        }
+        catch (Exception e)
+        {
+            Updater.End();
+            Station.Log("обновление: " + e.Message);
+            w.Notify("Не удалось обновиться", false);
+            tray.ShowBalloonTip(4000, "Resonance Mini", "Вышла версия " + release.Version + ", но установить её не получилось. Скачайте с GitHub.", WinForms.ToolTipIcon.Warning);
+        }
     }
 
     // окно на прежнем месте, если оно ещё на экране; иначе — справа внизу над панелью задач

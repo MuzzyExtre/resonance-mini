@@ -269,7 +269,12 @@ sealed class MiniWindow : Window
     public double Glow { get { return glow; } }
     public double Corner { get { return radius; } }
     public Action Hidden, Quit, Moved;
-    public Func<bool> GetAutostart;
+    public Func<bool> GetAutostart, GetAutoUpdate;
+    public Action<bool> SetAutoUpdate;
+    public Action CheckUpdates;
+    public void Notify(string text, bool ok) { Toast(text, ok); }
+    // мышь над виджетом или открыто меню — не время перезапускаться
+    public bool InUse { get { return IsMouseOver || (menu != null && menu.IsOpen) || dragEdge != 0; } }
     public Action<bool> SetAutostart;
 
     public MiniWindow()
@@ -1475,6 +1480,9 @@ sealed class MiniWindow : Window
         items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
         bool auto = GetAutostart != null && GetAutostart();
         items.Children.Add(MenuItem("Запускать вместе с Windows", auto, () => { if (SetAutostart != null) SetAutostart(!auto); }));
+        bool autoUpdate = GetAutoUpdate != null && GetAutoUpdate();
+        items.Children.Add(MenuItem("Обновлять автоматически", autoUpdate, () => { if (SetAutoUpdate != null) SetAutoUpdate(!autoUpdate); }));
+        items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
         items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
         items.Children.Add(Rule());
         if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
