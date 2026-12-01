@@ -675,6 +675,97 @@ static class Station
         return "https://music.yandex.ru/search?text=" + Uri.EscapeDataString((query ?? "").Trim());
     }
 
+    // ---------- номер трека для плеера в браузере ----------
+    // браузер сообщает только название, исполнителя и длительность, а для лайка нужен номер трека в Музыке:
+    // ищем его там и берём только точное совпадение, чтобы не лайкнуть что-то другое
+    sealed class Hit { public string Id; public double Duration; }
+    static readonly Dictionary<string, List<Hit>> matches = new Dictionary<string, List<Hit>>();
+    static readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();   // идёт поиск или не удался
+
+    // null — не вошли, трек не из Музыки или ответа ещё нет (поиск идёт в фоне)
+    public static string Match(string title, string artist, double duration)
+    {
+        lock (sync) if (xToken == null) return null;
+        string t = Plain(title), a = Plain(artist);
+        if (t.Length == 0 || a.Length == 0) return null;
+        string key = a + "|" + t;
+        List<Hit> hits;
+        lock (matches)
+        {
+            if (!matches.TryGetValue(key, out hits))
+            {
+                DateTime when;
+                if (asked.TryGetValue(key, out when) && (DateTime.UtcNow - when).TotalSeconds < 30) return null;
+                asked[key] = DateTime.UtcNow;
+                Task.Run(() => Search(key, artist + " " + title, t, a));
+                return null;
+            }
+        }
+        return Closest(hits, duration);
+    }
+
+    /* та же песня бывает в нескольких версиях — берём ближайшую по длительности, не дальше трёх секунд */
+    static string Closest(List<Hit> hits, double duration)
+    {
+        Hit best = null;
+        foreach (Hit h in hits)
+        {
+            if (duration > 0 && Math.Abs(h.Duration - duration) > 3) continue;
+            if (best == null || (duration > 0 && Math.Abs(h.Duration - duration) < Math.Abs(best.Duration - duration))) best = h;
+        }
+        return best != null ? best.Id : null;
+    }
+
+    static void Search(string key, string query, string title, string artist)
+    {
+        try
+        {
+            Dictionary<string, object> r = Api(MusicApi + "/search?type=track&page=0&text=" + Uri.EscapeDataString(query));
+            IList results = Get(Obj(Get(Obj(Get(r, "result")), "tracks")), "results") as IList;
+            List<Hit> hits = new List<Hit>();
+            if (results != null)
+                foreach (object o in results)
+                {
+                    Dictionary<string, object> d = Obj(o);
+                    string name = Str(d, "title"), id = Str(d, "id");
+                    if (!IsTrackId(id) || (Plain(name) != title && Plain(name + " " + Str(d, "version")) != title)) continue;
+                    IList who = Get(d, "artists") as IList;
+                    bool same = false;
+                    if (who != null)
+                        foreach (object w in who)
+                        {
+                            string n = Plain(Str(Obj(w), "name"));
+                            if (n.Length > 0 && (" " + artist + " ").Contains(" " + n + " ")) same = true;
+                        }
+                    if (same) hits.Add(new Hit { Id = id, Duration = Num(d, "durationMs") / 1000 });
+                }
+            lock (matches)
+            {
+                if (matches.Count > 500) { matches.Clear(); asked.Clear(); }
+                matches[key] = hits;
+            }
+        }
+        catch (Exception e) { Report("Музыка: " + e.Message); }
+    }
+
+    // без регистра, знаков препинания и разницы между «е» и «ё»
+    static string Plain(string s)
+    {
+        return Regex.Replace((s ?? "").ToLowerInvariant().Replace('ё', 'е'), @"[^\p{L}\p{N}]+", " ").Trim();
+    }
+
+    // дописать в снимок плеера номер трека и отметки из библиотеки
+    public static void Mark(Snapshot s, string id)
+    {
+        s.Id = id; s.CanRate = true;
+        lock (sync)
+        {
+            s.Liked = likes != null && likes.Contains(id);
+            s.Disliked = dislikes != null && dislikes.Contains(id);
+        }
+        RefreshLibrary();   // не чаще раза в минуту: так видны и лайки, поставленные в самом браузере
+    }
+
     // открыть в браузере — только Яндекс Музыку и страницы «поделиться» мессенджеров
     public static bool Open(string url)
     {

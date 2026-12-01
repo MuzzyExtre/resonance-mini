@@ -210,7 +210,7 @@ sealed class MiniWindow : Window
     Backdrop under;                // null — композиция недоступна, размыт весь прямоугольник окна и углы прямые
     IntPtr hwnd;
     readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText, openIcon, toastGlyph, toastText;
-    readonly IconButton prev, play, next, more, moreLogin, like, dislike, share;
+    readonly IconButton prev, play, next, more, moreLogin, like, dislike, share, sound;
     readonly SeekBar seek;
     readonly StackPanel controls;
     readonly Grid progressRow;
@@ -369,12 +369,14 @@ sealed class MiniWindow : Window
         like = new IconButton(Ui.Heart, 28, 13, false);
         dislike = new IconButton(Ui.Dislike, 28, 13, false);
         share = new IconButton(Ui.Share, 28, 13, false);
+        sound = new IconButton(Ui.Volume, 28, 13, false);
         more = new IconButton(Ui.More, 28, 12, false);
+        Ui.Tip(sound, "Громкость");
         Ui.Tip(like, "Мне нравится");
         Ui.Tip(dislike, "Не нравится — сразу следующий трек");
         Ui.Tip(share, "Поделиться — скопировать ссылку на трек");
         Ui.Tip(more, "Меню");
-        foreach (IconButton b in new[] { like, dislike, share, more }) { b.Opacity = 0; actions.Children.Add(b); }
+        foreach (IconButton b in new[] { like, dislike, share, sound, more }) { b.Opacity = 0; actions.Children.Add(b); }
         rail.Children.Add(actions);
         controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 2, 0) };
         Grid.SetRow(controls, 2);
@@ -398,7 +400,7 @@ sealed class MiniWindow : Window
         login.Children.Add(qrBox);
         StackPanel lt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(lt, 2);
-        TextBlock lTitle = Ui.Label("Подключите Яндекс Станцию", 15, Ui.White, FontWeights.SemiBold, Ui.Display);
+        TextBlock lTitle = Ui.Label("Вход в Яндекс", 15, Ui.White, FontWeights.SemiBold, Ui.Display);
         lTitle.TextWrapping = TextWrapping.Wrap;
         loginLine = Ui.Label("Наведите камеру телефона на код и подтвердите вход в Яндекс ID", 12.5, Ui.Dim, FontWeights.Normal, Ui.Text);
         loginLine.TextWrapping = TextWrapping.Wrap;
@@ -454,6 +456,7 @@ sealed class MiniWindow : Window
         like.Click += () => Rate(true);
         dislike.Click += () => Rate(false);
         share.Click += ShowShare;
+        sound.Click += ShowVolume;
         more.Click += () => ShowMenu(more);
         moreLogin.Click += () => ShowMenu(moreLogin);
         openIcon.MouseEnter += (s, e) => openIcon.Foreground = Ui.White;
@@ -647,7 +650,8 @@ sealed class MiniWindow : Window
             return;
         }
         bool track = s.HasTrack;
-        controls.Visibility = s.Phase == "connected" ? Visibility.Visible : Visibility.Collapsed;
+        controls.Visibility = sound.Visibility = s.Phase == "connected" ? Visibility.Visible : Visibility.Collapsed;
+        sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
         prev.Visibility = next.Visibility = track ? Visibility.Visible : Visibility.Collapsed;
         progressRow.Visibility = track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
         if (track)
@@ -664,7 +668,7 @@ sealed class MiniWindow : Window
             if (s.Phase == "idle")
             {
                 title.Text = "Включите музыку";
-                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — подключите Станцию в меню" : "Spotify, Яндекс Браузер или другой плеер";
+                artist.Text = s.Note == "relogin" ? "Вход в Яндекс устарел — войдите снова из меню" : "Spotify, Яндекс Браузер или другой плеер";
             }
             else if (s.Phase == "connected")
             {
@@ -700,7 +704,7 @@ sealed class MiniWindow : Window
     void Hover(bool on)
     {
         cardHover = on;
-        foreach (UIElement el in new UIElement[] { dislike, share, more, moreLogin, openIcon }) Ui.Fade(el, on ? 1 : 0, on ? 150 : 300);
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on ? 1 : 0, on ? 150 : 300);
         ShowRate(last);
     }
 
@@ -726,19 +730,62 @@ sealed class MiniWindow : Window
     void Wheel(int delta)
     {
         if (last.Phase != "connected" || volume < 0) return;
-        volume = Math.Max(0, Math.Min(1, Math.Round((volume + Math.Sign(delta) * 0.1) * 10) / 10));
-        volAt = DateTime.UtcNow;
-        volText.Text = (int)Math.Round(volume * 100) + "%";
+        SetVolume(Math.Round((volume + Math.Sign(delta) * 0.1) * 10) / 10);
+        volText.Text = Ui.Percent(volume);
         Ui.Fade(volPill, 1, 120);
         volHide.Stop(); volHide.Start();
+    }
+
+    void SetVolume(double v)
+    {
+        volume = Clamp(v, 0, 1);
+        volAt = DateTime.UtcNow;
+        sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
         if (Math.Abs(volume - volSent) > 0.001) { volSent = volume; Send("volume", volume); }
+    }
+
+    // кнопка громкости: шкала. У плеера на компьютере это регулятор приложения в микшере Windows
+    void ShowVolume()
+    {
+        if (last.Phase != "connected" || volume < 0) { Toast("Громкость появится, когда плеер зазвучит", false); return; }
+        OpenPopup(MenuBox(VolumeRow()), sound);
+    }
+
+    UIElement VolumeRow()
+    {
+        string source = last.Source;
+        StackPanel p = new StackPanel { Width = 220, Margin = new Thickness(12, 6, 12, 6) };
+        Grid head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        TextBlock val = Ui.Label(Ui.Percent(Math.Max(0, volume)), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
+        Grid.SetColumn(val, 1);
+        head.Children.Add(Ui.Label("Громкость", 13, Ui.White, FontWeights.Normal, Ui.Text)); head.Children.Add(val);
+        SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        bar.Set(volume);
+        DateTime sent = DateTime.MinValue;
+        /* пока тянут, шлём не чаще десяти раз в секунду; отпустили — точное значение. Пока открыта
+           шкала, источник может смениться — тогда чужую громкость не трогаем */
+        bar.Moved += () =>
+        {
+            val.Text = Ui.Percent(bar.Frac);
+            if (last.Source != source || (DateTime.UtcNow - sent).TotalMilliseconds < 100) return;
+            sent = DateTime.UtcNow;
+            SetVolume(Math.Round(bar.Frac, 2));
+        };
+        bar.Seek += f => { if (last.Source == source) SetVolume(Math.Round(f, 2)); val.Text = Ui.Percent(f); };
+        TextBlock hint = Ui.Label(source.Length > 0 ? Players.Title(source) + " в микшере Windows" : "Яндекс Станция", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        hint.Margin = new Thickness(0, 1, 0, 0);
+        p.Children.Add(head); p.Children.Add(bar); p.Children.Add(hint);
+        return p;
     }
 
     // ---------- лайк, дизлайк, ссылка ----------
     void Rate(bool isLike)
     {
         if (!last.HasTrack || !last.CanRate) return;
-        string id = last.Id;
+        string id = last.Id, source = last.Source;
         /* лайк снимает дизлайк и наоборот — как в самой Музыке */
         bool nl = isLike ? !liked : !disliked ? false : liked;
         bool nd = isLike ? (!liked ? false : disliked) : !disliked;
@@ -749,7 +796,7 @@ sealed class MiniWindow : Window
         Task.Run(() =>
         {
             bool ok = Station.Rate(id, isLike ? "likes" : "dislikes", on);
-            if (ok && on && !isLike) Station.Command("next", 0);   // дизлайк — сразу следующий трек
+            if (ok && on && !isLike) Sources.Command(source, "next", 0);   // дизлайк — сразу следующий трек
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (ok)
@@ -1119,8 +1166,8 @@ sealed class MiniWindow : Window
         items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
         items.Children.Add(Rule());
         if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
-        else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить подключение Станции", null, () => ConnectStation(false)));
-        else items.Children.Add(MenuItem("Подключить Яндекс Станцию…", null, () => ConnectStation(true)));
+        else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));
+        else items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
         items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
         if (linked && station.Account.Length > 0)
         {
@@ -1277,7 +1324,7 @@ sealed class MiniWindow : Window
         if (s.HasTrack) { clockPos = s.Progress; clockPlaying = false; }
         cardHover = hover;
         ShowState(s);
-        foreach (UIElement el in new UIElement[] { dislike, share, more, moreLogin, openIcon }) Ui.Show(el, hover ? 1 : 0);
+        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover ? 1 : 0);
         Ui.Show(like, hover || (s.CanRate && s.Liked) ? 1 : 0);
         if (cover != null) { SetCover(cover); foreach (UIElement i in new UIElement[] { artA, artB, glowA, glowB }) Ui.Show(i, 1); }
         if (s.HasTrack && s.Duration > 0) { seek.Set(s.Progress / s.Duration); tCur.Text = Time(s.Progress); }

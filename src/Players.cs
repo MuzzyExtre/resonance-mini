@@ -238,6 +238,13 @@ static class Players
         return name;
     }
 
+    // где может играть Яндекс Музыка: браузеры и её приложение
+    public static bool MayPlayYandexMusic(string app)
+    {
+        string t = Title(app);
+        return t.StartsWith("Яндекс") || t == "Google Chrome" || t == "Microsoft Edge" || t == "Firefox" || t == "Opera";
+    }
+
     // ---------- управление ----------
     // команды те же, что у колонки: play | pause | playpause | next | prev | seek (секунды) | volume (0..1)
     public static bool Command(string app, string c, double v)
@@ -288,6 +295,18 @@ static class Sources
     // вызывается только из потока окна
     public static Snapshot Snap()
     {
+        Snapshot s = Pick();
+        /* трек в браузере нашёлся в Яндекс Музыке — его можно лайкнуть и им поделиться */
+        if (s.Source.Length > 0 && Players.MayPlayYandexMusic(s.Source))
+        {
+            string id = Station.Match(s.Title, s.Artist == s.Name ? "" : s.Artist, s.Duration);
+            if (id != null) Station.Mark(s, id);
+        }
+        return s;
+    }
+
+    static Snapshot Pick()
+    {
         Snapshot station = Station.Snap();
         string choice = Choice;
         bool linked = Linked(station);
@@ -310,7 +329,8 @@ static class Sources
         local = Players.Snap(main);
         if (local != null) { shown = main; return local; }
         shown = StationOnly;
-        return linked ? station : new Snapshot { Phase = "idle", Note = station.Note == "relogin" ? station.Note : "" };
+        /* колонки рядом нет (или вход нужен только для лайков) — не пишем «Ищу Станцию», пока её не выбрали */
+        return linked && station.Phase == "connected" ? station : new Snapshot { Phase = "idle", Note = station.Note == "relogin" ? station.Note : "" };
     }
 
     public static void Command(string source, string c, double v)
