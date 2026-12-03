@@ -224,6 +224,7 @@ sealed partial class MiniWindow : Window
     /* окно оверлея всегда размером с раскрытую панель и при раскрытии не двигается — поэтому плавно. В покое
        видна только обложка, остальное прозрачно и пропускает мышь */
     bool overlay, open, mirrored, docked, animating, redock;
+    bool dragging;                 // окно сейчас тащат мышью
     int layoutKey = -1, away;
     double reveal, revealFrom, revealTo;   // 0 — только обложка, 1 — панель раскрыта
     readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
@@ -506,7 +507,10 @@ sealed partial class MiniWindow : Window
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
             if (taskbar) { DragBar(); if (Moved != null) Moved(); return; }
+            dragging = true;
             try { DragMove(); } catch { }
+            UpdateSide();
+            dragging = false;
             if (docked) Dock(Home);
             if (Moved != null) Moved();
         };
@@ -776,11 +780,13 @@ sealed partial class MiniWindow : Window
         return p.X >= a.X && p.X < b.X && p.Y >= a.Y && p.Y < b.Y;
     }
 
-    /* в правой половине экрана обложка встаёт к правому краю, в левой — к левому. У оверлея сторону решает
-       Dock: там вместе с ней переезжает и само окно */
+    /* в правой половине экрана обложка встаёт к правому краю, в левой — к левому */
     void UpdateSide()
     {
-        if (overlay || taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
+        if (taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
+        /* раскрытую панель оверлея тащат — она остаётся под мышью, а обложка и кнопки меняются местами.
+           В остальное время сторону оверлея решает Dock */
+        if (overlay && !(dragging && open && docked)) return;
         Rect area = WorkArea();
         double middle = area.Left + area.Width / 2, at = Left + ActualWidth / 2;
         bool side = at > middle + (mirrored ? -24 : 24);   // у самой середины не мечемся туда-сюда
@@ -788,6 +794,7 @@ sealed partial class MiniWindow : Window
         Point[] before = Spots();
         mirrored = side;
         ShowState(last);
+        if (overlay) DrawReveal();
         Slide(before);
     }
 
