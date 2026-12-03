@@ -33,7 +33,7 @@ sealed class Snapshot
     public int LinkLeft, Seq;
 }
 
-static class Station
+static partial class Station
 {
     const string Passport = "https://passport.yandex.ru/pwl-yandex";
     const string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ResonanceMini/1";
@@ -75,12 +75,27 @@ static class Station
 
     static volatile string trustHost;
 
+    static volatile bool started, stored;   // stored — вход этой программы лежит в station.dat
+    static DateTime syncAt = DateTime.MinValue;
+
+    /* виджет и плеер — разные программы с общим входом: вошли или вышли в одной — другая замечает сама */
+    static void Sync()
+    {
+        if (!started || (DateTime.UtcNow - syncAt).TotalSeconds < 3) return;
+        syncAt = DateTime.UtcNow;
+        bool exists = File.Exists(DataPath), linked;
+        lock (sync) linked = xToken != null;
+        if (linked && stored && !exists) Forget("");
+        else if (!linked && exists) { Load(false); wake.Set(); }
+    }
+
     public static void Init()
     {
         Json.MaxJsonLength = int.MaxValue;
         try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12; } catch { }
         ServicePointManager.ServerCertificateValidationCallback = CheckCert;
-        Load();
+        Load(true);
+        started = true;
     }
 
     // у колонки самоподписанный сертификат: доверяем ему только для её адреса в домашней сети
@@ -262,7 +277,7 @@ static class Station
                     xToken = x; musicToken = music; account = name;
                     loginLink = null; note = ""; phase = "search";
                 }
-                Save();
+                Save(true);
                 wake.Set();
                 return;
             }
@@ -322,8 +337,11 @@ static class Station
     }
     static string DataPath { get { return Path.Combine(Dir, "station.dat"); } }
 
-    static void Save()
+    static void Save() { Save(false); }
+    static void Save(bool signedIn)
     {
+        /* вышли в другой программе — не возвращаем вход своей записью */
+        if (!signedIn && stored && !File.Exists(DataPath)) return;
         Dictionary<string, object> d = new Dictionary<string, object>();
         lock (sync)
         {
@@ -334,11 +352,13 @@ static class Station
         {
             byte[] plain = Encoding.UTF8.GetBytes(Json.Serialize(d));
             File.WriteAllBytes(DataPath, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser));
+            stored = true;
         }
         catch { }
     }
 
-    static void Load()
+    // borrow — можно взять вход у обоев Resonance, если своего ещё нет
+    static void Load(bool borrow)
     {
         try
         {
@@ -347,6 +367,7 @@ static class Station
             byte[] entropy = Entropy;
             if (!File.Exists(path))
             {
+                if (!borrow) return;
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ResonanceControl", "station.dat");
                 entropy = Encoding.ASCII.GetBytes("Resonance.Station.v1");
                 if (!File.Exists(path)) return;
@@ -355,12 +376,16 @@ static class Station
             Dictionary<string, object> d = Parse(Encoding.UTF8.GetString(plain));
             string x = Str(d, "x");
             if (x.Length == 0) return;
-            xToken = x;
-            musicToken = Str(d, "m").Length > 0 ? Str(d, "m") : null;
-            account = Str(d, "account");
-            savedDevice = Str(d, "device").Length > 0 ? Str(d, "device") : null;
-            phase = "search";
-            if (path != DataPath) Save();
+            lock (sync)
+            {
+                xToken = x;
+                musicToken = Str(d, "m").Length > 0 ? Str(d, "m") : null;
+                account = Str(d, "account");
+                savedDevice = Str(d, "device").Length > 0 ? Str(d, "device") : null;
+                phase = "search";
+            }
+            if (path != DataPath) Save(true);
+            else stored = true;
         }
         catch { }
     }
@@ -372,7 +397,7 @@ static class Station
         {
             xToken = null; musicToken = null; account = ""; savedDevice = null; devName = "";
             player = null; playing = false; ws = socket; phase = "unlinked"; note = why;
-            uid = null; likes = dislikes = null; links.Clear();
+            uid = null; likes = dislikes = null; links.Clear(); stored = false;
         }
         try { File.Delete(DataPath); } catch { }
         if (ws != null) try { ws.Abort(); } catch { }
@@ -581,6 +606,7 @@ static class Station
 
     public static Snapshot Snap()
     {
+        Sync();
         Snapshot s = new Snapshot();
         lock (sync)
         {
@@ -624,11 +650,14 @@ static class Station
         try { Process.Start(link); return true; } catch { return false; }
     }
 
+    // адрес картинки на серверах Яндекса: avatars.yandex.net, avatars.mds.yandex.net, music-avatars.music.yandex.net…
+    public static bool IsCover(string uri) { return uri != null && Regex.IsMatch(uri, @"^(https://)?([a-z0-9-]+\.)+yandex\.net/[^\s]+$"); }
+
     // обложка; только с серверов картинок Яндекса
     public static byte[] Cover(string uri, string size)
     {
         uri = uri ?? "";
-        if (!Regex.IsMatch(uri, "^(https://)?avatars\\.(mds\\.)?yandex\\.net/[^\\s]+$")) return null;
+        if (!IsCover(uri)) return null;
         string url = (uri.StartsWith("https://") ? uri : "https://" + uri).Replace("%%", size);
         lock (cacheLock) if (url == coverKey) return coverBytes;
         byte[] b = Download(url, 8 << 20);

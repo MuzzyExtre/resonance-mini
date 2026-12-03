@@ -67,7 +67,7 @@ sealed class Backdrop : Window
     WC.CompositionRoundedRectangleGeometry shape;
     public bool Ok { get; private set; }
     public double Alpha { set { if (Ok) visual.Opacity = (float)value; } }   // для плавной смены вида
-    public bool Clear;   // прозрачное стекло: размытия нет, сквозь виджет видно всё как есть
+    public bool Clear = false;   // прозрачное стекло: размытия нет, сквозь виджет видно всё как есть
 
     public Backdrop()
     {

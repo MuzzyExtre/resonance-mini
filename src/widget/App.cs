@@ -7,8 +7,8 @@ using System.Globalization;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
-using System.Runtime.Versioning;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Media;
@@ -16,9 +16,7 @@ using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
-/* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.12.0.0")]
-[assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
+[assembly: AssemblyTitle("Resonance Mini")]
 
 sealed class Settings
 {
@@ -185,6 +183,7 @@ static class App
             Station.Touch();
             Players.Start();
             string self = Assembly.GetExecutingAssembly().Location;
+            w.OpenPlayer = () => OpenPlayer(w, self);
             Updater.CleanUp(self);
             if (updated)
             {
@@ -198,6 +197,31 @@ static class App
             app.Run();
         }
         return 0;
+    }
+
+    /* плеер — отдельная программа рядом с виджетом; нет её — берём из того же релиза на GitHub */
+    const string PlayerExe = "ResonancePlayer.exe";
+
+    static void OpenPlayer(MiniWindow w, string self)
+    {
+        string exe = Path.Combine(Path.GetDirectoryName(self), PlayerExe);
+        if (File.Exists(exe)) { Launch(w, exe); return; }
+        if (!Updater.TryBegin()) { w.Notify("Подождите, идёт загрузка", false); return; }
+        w.Notify("Скачиваю плеер…", true);
+        Task.Run(() =>
+        {
+            string error = null;
+            try { Updater.Fetch(PlayerExe, exe); }
+            catch (Exception e) { error = e.Message; Station.Log("плеер не скачался: " + e.Message); }
+            Updater.End();
+            w.Dispatcher.BeginInvoke(new Action(() => { if (error == null) Launch(w, exe); else w.Notify("Не получилось скачать плеер", false); }));
+        });
+    }
+
+    static void Launch(MiniWindow w, string exe)
+    {
+        try { Process.Start(exe); }
+        catch (Exception e) { Station.Log("плеер не открылся: " + e.Message); w.Notify("Плеер не открылся", false); }
     }
 
     static void WaitExit(string pid)

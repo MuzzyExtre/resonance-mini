@@ -1,0 +1,339 @@
+// Своё воспроизведение локальной музыки (проигрывателем Windows): очередь, перемешивание, повтор.
+// Windows видит его в своей панели управления музыкой и отдаёт ему мультимедийные клавиши клавиатуры.
+// Все вызовы — из потока окна
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+using Windows.Media;
+using Windows.Media.Core;
+using Windows.Media.Playback;
+using Windows.Storage.Streams;
+
+static class Engine
+{
+    public const string Id = Sources.Own;        // имя этого источника
+    public const string Name = "Плеер Resonance";
+
+    static MediaPlayer player;
+    static Dispatcher ui = Dispatcher.CurrentDispatcher;
+    static readonly List<Song> context = new List<Song>();   // откуда играем: список, с которого начали
+    static readonly List<Song> upNext = new List<Song>();    // добавленное в очередь — играет первым
+    static List<int> order = new List<int>();
+    static int at = -1, failures;
+    static Song current;
+    static bool wants;                            // должно играть
+    static byte[] art;
+    static string artKey = "";
+    static RandomAccessStreamReference artRef;
+    static readonly Random random = new Random();
+
+    public static event Action Changed;
+    public static event Action<string> Problem;
+
+    public static void Init(Dispatcher d)
+    {
+        ui = d;
+        Sources.OwnSnap = Snap;
+        Sources.OwnCommand = Command;
+        DispatcherTimer clock = new DispatcherTimer(DispatcherPriority.Background, d) { Interval = TimeSpan.FromSeconds(5) };
+        clock.Tick += (s, e) => { if (Playing) Timeline(-1); };
+        clock.Start();
+    }
+
+    public static Song Current { get { return current; } }
+    public static bool Playing { get { return current != null && wants; } }
+    public static List<Song> Queue { get { return new List<Song>(upNext); } }
+
+    // что заиграет следующим: из очереди, иначе из списка; null — ничего
+    public static Song Upcoming
+    {
+        get
+        {
+            if (current == null) return null;
+            if (upNext.Count > 0) return upNext[0];
+            if (order.Count == 0) return null;
+            if (at + 1 < order.Count) return context[order[at + 1]];
+            return Library.Repeat == 1 && !Library.Shuffle ? context[order[0]] : null;
+        }
+    }
+
+    static MediaPlayer Player
+    {
+        get
+        {
+            if (player != null) return player;
+            player = new MediaPlayer();
+            player.CommandManager.IsEnabled = false;   // карточкой в Windows управляем сами
+            player.Volume = Library.Volume;
+            player.MediaOpened += (s, e) => ui.BeginInvoke(new Action(() => { failures = 0; Timeline(-1); }));
+            player.MediaEnded += (s, e) => ui.BeginInvoke(new Action(Ended));
+            player.MediaFailed += (s, e) => { string why = e.Error + " " + e.ErrorMessage; ui.BeginInvoke(new Action(() => Failed(why))); };
+            player.SystemMediaTransportControls.ButtonPressed += (s, e) =>
+            {
+                SystemMediaTransportControlsButton b = e.Button;
+                ui.BeginInvoke(new Action(() =>
+                {
+                    if (b == SystemMediaTransportControlsButton.Play) { if (!wants) Toggle(); }
+                    else if (b == SystemMediaTransportControlsButton.Pause) { if (wants) Toggle(); }
+                    else if (b == SystemMediaTransportControlsButton.Next) Next(true);
+                    else if (b == SystemMediaTransportControlsButton.Previous) Prev();
+                }));
+            };
+            player.SystemMediaTransportControls.PlaybackPositionChangeRequested += (s, e) =>
+            {
+                TimeSpan to = e.RequestedPlaybackPosition;
+                ui.BeginInvoke(new Action(() => Seek(to.TotalSeconds)));
+            };
+            return player;
+        }
+    }
+
+    // начать с трека index списка songs
+    public static void Play(IList<Song> songs, int index)
+    {
+        if (songs == null || index < 0 || index >= songs.Count) return;
+        context.Clear();
+        context.AddRange(songs);
+        BuildOrder(index);
+        failures = 0;
+        Start(context[index]);
+    }
+
+    static void BuildOrder(int first)
+    {
+        order = new List<int>();
+        for (int i = 0; i < context.Count; i++) order.Add(i);
+        if (!Library.Shuffle) { at = first; return; }
+        /* выбранный трек — первым, остальные вперемешку */
+        order[0] = first; order[first] = 0;
+        for (int i = order.Count - 1; i > 1; i--)
+        {
+            int j = 1 + random.Next(i);
+            int t = order[i]; order[i] = order[j]; order[j] = t;
+        }
+        at = 0;
+    }
+
+    static void Start(Song s)
+    {
+        current = s; wants = true; art = null; artKey = ""; artRef = null;
+        try
+        {
+            Player.Source = MediaSource.CreateFromUri(new Uri(s.Location));
+            Player.Play();
+        }
+        catch (Exception e) { Failed(e.Message); return; }
+        Publish();
+        LoadArt(s);
+        Sources.Follow(Id);
+        Raise();
+    }
+
+    public static void Toggle()
+    {
+        if (current == null) return;
+        wants = !wants;
+        if (wants) { Player.Play(); Sources.Follow(Id); }
+        else Player.Pause();
+        Publish();
+        Raise();
+    }
+
+    public static void Next(bool byHand)
+    {
+        if (upNext.Count > 0)
+        {
+            Song s = upNext[0];
+            upNext.RemoveAt(0);
+            Start(s);
+            return;
+        }
+        if (order.Count == 0) return;
+        if (at + 1 < order.Count) at++;
+        else if (Library.Repeat == 1 || byHand) { if (Library.Shuffle) BuildOrder(random.Next(context.Count)); else at = 0; }
+        else
+        {
+            wants = false;
+            Player.Pause();
+            Player.PlaybackSession.Position = TimeSpan.Zero;
+            Publish(); Raise();
+            return;
+        }
+        Start(context[order[at]]);
+    }
+
+    public static void Prev()
+    {
+        if (current == null) return;
+        /* в начале трека — предыдущий, дальше — сначала этот, как в обычных плеерах; повтор всех — с первого на последний */
+        if (order.Count == 0 || Player.PlaybackSession.Position.TotalSeconds > 3 || (at <= 0 && Library.Repeat != 1)) { Seek(0); return; }
+        at = at > 0 ? at - 1 : order.Count - 1;
+        Start(context[order[at]]);
+    }
+
+    public static void Seek(double seconds)
+    {
+        if (current == null || seconds < 0) return;
+        Player.PlaybackSession.Position = TimeSpan.FromSeconds(seconds);
+        Timeline(seconds);
+        Raise();
+    }
+
+    public static void SetVolume(double v)
+    {
+        Library.Volume = Math.Max(0, Math.Min(1, v));
+        if (player != null) player.Volume = Library.Volume;
+    }
+
+    public static void SetShuffle(bool on)
+    {
+        Library.Shuffle = on;
+        if (current != null && context.Count > 0) BuildOrder(Math.Max(0, context.IndexOf(current)));
+        Library.Save();
+        Raise();
+    }
+
+    public static void CycleRepeat()
+    {
+        Library.Repeat = (Library.Repeat + 1) % 3;
+        Library.Save();
+        Raise();
+    }
+
+    public static void PlayNext(Song s) { upNext.Insert(0, s); Raise(); }
+    public static void Enqueue(Song s) { upNext.Add(s); Raise(); }
+    public static void Dequeue(int i) { if (i >= 0 && i < upNext.Count) { upNext.RemoveAt(i); Raise(); } }
+
+    // играть сейчас то, что стоит в очереди под номером i; всё, что было до него, убирается
+    public static void PlayQueued(int i)
+    {
+        if (i < 0 || i >= upNext.Count) return;
+        Song s = upNext[i];
+        upNext.RemoveRange(0, i + 1);
+        Start(s);
+    }
+
+    public static void Stop()
+    {
+        current = null; wants = false; upNext.Clear(); context.Clear(); order.Clear(); at = -1;
+        if (player != null) { player.Source = null; Publish(); }
+        Raise();
+    }
+
+    static void Ended()
+    {
+        if (Library.Repeat == 2 && current != null) { Player.PlaybackSession.Position = TimeSpan.Zero; Player.Play(); return; }
+        Next(false);
+    }
+
+    static void Failed(string why)
+    {
+        if (current == null) return;
+        Station.Log("плеер: не проиграть «" + current.Title + "» — " + why);
+        Action<string> p = Problem;
+        if (p != null) p("Не получилось проиграть «" + current.Title + "»");
+        /* битый файл пропускаем, но не бесконечно: вдруг пропала вся папка */
+        if (++failures < 5) Next(false);
+        else { wants = false; Publish(); Raise(); }
+    }
+
+    static void Raise() { Action c = Changed; if (c != null) c(); }
+
+    static void LoadArt(Song s)
+    {
+        Task.Run(() =>
+        {
+            byte[] b = Library.Art(s.Location);
+            RandomAccessStreamReference r = null;
+            if (b != null)
+                try
+                {
+                    InMemoryRandomAccessStream m = new InMemoryRandomAccessStream();
+                    using (DataWriter w = new DataWriter(m.GetOutputStreamAt(0))) { w.WriteBytes(b); WinRt.Wait<uint>(w.StoreAsync()); w.DetachStream(); }
+                    r = RandomAccessStreamReference.CreateFromStream(m);
+                }
+                catch { }
+            ui.BeginInvoke(new Action(() =>
+            {
+                if (current != s || b == null) return;
+                art = b; artRef = r;
+                artKey = "player:" + s.Location.ToLowerInvariant().GetHashCode().ToString("x8") + "-" + b.Length;
+                Publish();
+                Raise();
+            }));
+        });
+    }
+
+    public static byte[] Art(string key) { byte[] b = art; return key == artKey ? b : null; }
+
+    // карточка в панели управления музыкой Windows
+    static void Publish()
+    {
+        if (player == null) return;
+        try
+        {
+            SystemMediaTransportControls c = player.SystemMediaTransportControls;
+            if (current == null) { c.IsEnabled = false; return; }
+            c.IsEnabled = c.IsPlayEnabled = c.IsPauseEnabled = c.IsNextEnabled = c.IsPreviousEnabled = true;
+            c.PlaybackStatus = wants ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            SystemMediaTransportControlsDisplayUpdater u = c.DisplayUpdater;
+            u.ClearAll();
+            u.Type = MediaPlaybackType.Music;
+            u.MusicProperties.Title = current.Title;
+            u.MusicProperties.Artist = current.Artist;
+            u.MusicProperties.AlbumTitle = current.Album;
+            if (artRef != null) u.Thumbnail = artRef;
+            u.Update();
+            Timeline(-1);
+        }
+        catch (Exception e) { Station.Log("плеер: карточка Windows — " + e.Message); }
+    }
+
+    // позиция в панели Windows: по ней виджет рисует полосу и перематывает. at < 0 — текущая
+    static void Timeline(double at)
+    {
+        if (player == null || current == null) return;
+        try
+        {
+            MediaPlaybackSession s = player.PlaybackSession;
+            double dur = s.NaturalDuration.TotalSeconds > 0 ? s.NaturalDuration.TotalSeconds : current.Duration;
+            double pos = at >= 0 ? at : s.Position.TotalSeconds;
+            SystemMediaTransportControlsTimelineProperties t = new SystemMediaTransportControlsTimelineProperties();
+            t.StartTime = t.MinSeekTime = TimeSpan.Zero;
+            t.EndTime = t.MaxSeekTime = TimeSpan.FromSeconds(Math.Max(0, dur));
+            t.Position = TimeSpan.FromSeconds(Math.Max(0, Math.Min(dur, pos)));
+            player.SystemMediaTransportControls.UpdateTimelineProperties(t);
+        }
+        catch (Exception e) { Station.Log("плеер: позиция для Windows — " + e.Message); }
+    }
+
+    // что играет здесь; null — ничего не выбрано
+    public static Snapshot Snap()
+    {
+        if (current == null || player == null) return null;
+        MediaPlaybackSession s = player.PlaybackSession;
+        double dur = s.NaturalDuration.TotalSeconds > 0 ? s.NaturalDuration.TotalSeconds : current.Duration;
+        return new Snapshot
+        {
+            Source = Id, Phase = "connected", Name = Name, HasTrack = true, Playing = wants, Id = "player:" + current.Location,
+            Title = current.Title, Artist = current.Artist.Length > 0 ? current.Artist : "Неизвестный исполнитель", Cover = artKey,
+            Duration = dur, Progress = s.Position.TotalSeconds, Volume = Library.Volume, HasNext = true, HasPrev = true
+        };
+    }
+
+    // команды виджета — те же, что у колонки; приходят из фонового потока
+    public static void Command(string c, double v)
+    {
+        ui.BeginInvoke(new Action(() =>
+        {
+            if (c == "playpause") Toggle();
+            else if (c == "play") { if (!wants) Toggle(); }
+            else if (c == "pause") { if (wants) Toggle(); }
+            else if (c == "next") Next(true);
+            else if (c == "prev") Prev();
+            else if (c == "seek") Seek(v);
+            else if (c == "volume") SetVolume(v);
+        }));
+    }
+}

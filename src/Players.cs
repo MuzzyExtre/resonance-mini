@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Windows.Foundation;
@@ -23,6 +24,9 @@ static class Players
         public DateTime ChangedAt, ArtAt;   // смена трека и последнее чтение обложки
         public GlobalSystemMediaTransportControlsSession Session;
     }
+
+    /* свой собственный проигрыватель Windows тоже показывает в этом списке — берём его напрямую, а не отсюда */
+    static readonly string Self = System.IO.Path.GetFileName(Assembly.GetExecutingAssembly().Location);
 
     static readonly object sync = new object();
     static readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -95,6 +99,7 @@ static class Players
 
     static Player Read(GlobalSystemMediaTransportControlsSession s, Dictionary<string, Player> old)
     {
+        if (string.Equals(s.SourceAppUserModelId, Self, StringComparison.OrdinalIgnoreCase)) return null;
         GlobalSystemMediaTransportControlsSessionMediaProperties m = Wait(s.TryGetMediaPropertiesAsync());
         if (m == null || string.IsNullOrEmpty(m.Title)) return null;
         GlobalSystemMediaTransportControlsSessionPlaybackInfo info = s.GetPlaybackInfo();
@@ -219,7 +224,9 @@ static class Players
     // понятное имя вместо идентификатора приложения
     public static string Title(string app)
     {
+        if (app == Sources.Own) return "Этот плеер";
         string a = app.ToLowerInvariant();
+        if (a.Contains("resonanceplayer")) return "Плеер Resonance";
         if (a.Contains("spotify")) return "Spotify";
         if (a.Contains("yandex"))
             return a.Contains("music") ? "Яндекс Музыка (приложение)" : "Яндекс Браузер";
@@ -298,6 +305,17 @@ static class Sources
     // на колонку отправили музыку — в «Авто» показываем её, даже если на компьютере ещё что-то играет
     public static void FollowStation() { shown = StationOnly; }
 
+    // включили музыку в своём плеере — показываем её
+    public static void Follow(string source) { shown = source; }
+
+    /* проигрывание этой же программы — есть только в плеере, виджет видит плеер через Windows, как Spotify */
+    public const string Own = "resonance";
+    public static Func<Snapshot> OwnSnap = null;              // null — своего проигрывания нет
+    public static Action<string, double> OwnCommand = null;
+
+    static Snapshot Mine() { return OwnSnap != null ? OwnSnap() : null; }
+    static Snapshot Of(string source) { return source == Own ? Mine() : Players.Snap(source); }
+
     // вызывается только из потока окна
     public static Snapshot Snap()
     {
@@ -319,18 +337,21 @@ static class Sources
         if (linked) Connecting = false;
         else if (Connecting) return station;
         if (choice == StationOnly && linked) return station;
-        Snapshot chosen = Players.Snap(choice);
+        Snapshot chosen = Of(choice);
         if (chosen != null) return chosen;
         /* авто (или выбранный плеер закрыт): показываем то, что играет. Пока показанный играет, не
            перескакиваем; на паузе остаётся последнее, что играло */
-        Snapshot kept = shown == StationOnly ? station : Players.Snap(shown);
+        Snapshot kept = shown == StationOnly ? station : Of(shown);
         if (kept != null && kept.HasTrack && kept.Playing) return kept;
         if (station.HasTrack && station.Playing) { shown = StationOnly; return station; }
+        Snapshot mine = Mine();
+        if (mine != null && mine.Playing) { shown = Own; return mine; }
         string playing = Players.PlayingApp();
         Snapshot local = Players.Snap(playing);
         if (local != null) { shown = playing; return local; }
         if (kept != null && kept.HasTrack) return kept;
         if (station.HasTrack) { shown = StationOnly; return station; }
+        if (mine != null) { shown = Own; return mine; }
         string main = Players.MainApp();
         local = Players.Snap(main);
         if (local != null) { shown = main; return local; }
@@ -341,7 +362,8 @@ static class Sources
 
     public static void Command(string source, string c, double v)
     {
-        if (source.Length > 0) Players.Command(source, c, v);
+        if (source == Own) { if (OwnCommand != null) OwnCommand(c, v); }
+        else if (source.Length > 0) Players.Command(source, c, v);
         else Station.Command(c, v);
     }
 }

@@ -1,0 +1,226 @@
+// Resonance Плеер — отдельная программа: своя музыка и плейлисты Яндекс Музыки. Виджет видит его через
+// Windows, как Spotify. Здесь — запуск (один экземпляр), значок в трее и обновление
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using WinForms = System.Windows.Forms;
+
+[assembly: AssemblyTitle("Resonance Плеер")]
+
+static class PlayerApp
+{
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    static string Inbox { get { return Path.Combine(Station.Dir, "player-open.txt"); } }   // файлы от повторного запуска
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        Updater.Asset = "ResonancePlayer.exe";
+        if (args.Length >= 3 && args[0] == "--shot") return Shot(args);
+        bool updated = args.Length >= 2 && args[0] == "--updated";
+        string was = updated && args.Length >= 3 ? args[2] : "front";   // каким было окно до обновления
+        if (updated) WaitExit(args[1]);
+
+        bool hidden = Array.IndexOf(args, "--tray") >= 0;   // автозапуск с Windows: только значок в трее
+        if (hidden) was = "tray";
+        List<string> files = new List<string>();
+        if (!updated) foreach (string a in args) if (!a.StartsWith("--")) try { files.Add(Path.GetFullPath(a)); } catch { }
+
+        bool created;
+        using (Mutex single = new Mutex(true, "Local\\ResonancePlayer", out created))
+        using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\ResonancePlayer.Show"))
+        {
+            if (!created)
+            {
+                /* уже открыт: передаём ему файлы и просим выйти вперёд */
+                if (files.Count > 0) try { File.WriteAllLines(Inbox, files.ToArray()); } catch { }
+                AllowSetForegroundWindow(-1);
+                show.Set();
+                return 0;
+            }
+            Station.Init();
+            Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            Library.Load();
+            Engine.Init(app.Dispatcher);
+            PlayerWindow w = new PlayerWindow();
+
+            WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
+            try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); }
+            catch { tray.Icon = System.Drawing.SystemIcons.Application; }
+            tray.Text = "Resonance Плеер";
+            tray.MouseClick += (s, e) => { if (e.Button == WinForms.MouseButtons.Left) w.Open(); };
+            tray.MouseUp += (s, e) => { if (e.Button == WinForms.MouseButtons.Right) w.TrayMenu(() => app.Shutdown()); };
+            tray.Visible = true;
+
+            bool told = false;
+            w.CloseRequested = () =>
+            {
+                /* музыка играет — прячемся в трей, иначе крестик закрывает программу */
+                if (!Engine.Playing) { app.Shutdown(); return; }
+                w.Hide();
+                if (told) return;
+                told = true;
+                tray.ShowBalloonTip(3000, "Resonance Плеер", "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
+            };
+            w.Quit = () => app.Shutdown();
+            app.Exit += (s, e) => { Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+
+            Thread waiter = new Thread(() =>
+            {
+                while (show.WaitOne())
+                    w.Dispatcher.BeginInvoke(new Action(() => { w.Open(); OpenFiles(w, TakeInbox()); }));
+            });
+            waiter.IsBackground = true;
+            waiter.Start();
+
+            string self = Assembly.GetExecutingAssembly().Location;
+            Updater.CleanUp(self);
+            if (updated) tray.ShowBalloonTip(3000, "Resonance Плеер", "Обновлено до версии " + Updater.Current, WinForms.ToolTipIcon.None);
+            StartUpdates(app, w, self);
+
+            Station.Touch();
+            Players.Start();
+            Come(w, was);
+            OpenFiles(w, files.ToArray());
+            app.Run();
+        }
+        return 0;
+    }
+
+    static void OpenFiles(PlayerWindow w, string[] paths) { if (paths.Length > 0) w.Dropped(paths); }
+
+    /* обычный запуск — окно вперёд. После обновления — как было: из трея не выскакиваем, чужое окно не заслоняем */
+    static void Come(PlayerWindow w, string was)
+    {
+        if (was == "tray") return;
+        if (was == "front") { w.Open(); return; }
+        w.ShowActivated = false;
+        if (was == "min") w.WindowState = WindowState.Minimized;
+        w.Show();
+        w.Refresh();
+    }
+
+    static string State(PlayerWindow w)
+    {
+        if (!w.IsVisible) return "tray";
+        if (w.WindowState == WindowState.Minimized) return "min";
+        return w.IsActive ? "front" : "back";
+    }
+
+    static string[] TakeInbox()
+    {
+        try
+        {
+            if (!File.Exists(Inbox)) return new string[0];
+            string[] lines = File.ReadAllLines(Inbox);
+            File.Delete(Inbox);
+            return lines;
+        }
+        catch { return new string[0]; }
+    }
+
+    static void WaitExit(string pid)
+    {
+        try
+        {
+            using (Process old = Process.GetProcessById(int.Parse(pid, CultureInfo.InvariantCulture))) old.WaitForExit(20000);
+        }
+        catch { }   // уже закрылась
+    }
+
+    // ---------- обновление ----------
+    // свой переключатель «Обновлять автоматически» — в настройках плеера (у виджета — свой)
+    static bool AutoUpdate { get { return Library.AutoUpdate; } }
+
+    static void StartUpdates(Application app, PlayerWindow w, string self)
+    {
+        DateTime next = DateTime.UtcNow.AddSeconds(25);
+        Release found = null;
+        byte[] file = null;
+        bool byHand = false;
+        Action<bool> check = hand =>
+        {
+            if (hand)
+            {
+                byHand = true;   // что уже скачивается или ждёт установки — доводим как по просьбе
+                w.Notify(file != null ? "Устанавливаю обновление…" : "Проверяю обновления…", true);
+            }
+            if (!Updater.TryBegin()) return;
+            byHand = hand;
+            Task.Run(() =>
+            {
+                Release r = null;
+                byte[] b = null;
+                string error = null;
+                try { r = Updater.Check(); if (r != null) b = Updater.Download(r); }
+                catch (Exception e) { error = e.Message; Station.Log("плеер: обновление — " + e.Message); }
+                w.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    found = r;
+                    file = b;
+                    if (b != null) return;
+                    Updater.End();
+                    if (byHand) w.Notify(error != null ? "Не удалось проверить обновления" : "У вас последняя версия", error == null);
+                }));
+            });
+        };
+        w.CheckUpdates = () => check(true);
+        DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        timer.Tick += (s, e) =>
+        {
+            if (file != null)
+            {
+                if (!byHand && !AutoUpdate) { file = null; Updater.End(); return; }
+                /* музыку на полуслове не обрываем и пока в окне работают — не перезапускаемся */
+                if (!byHand && (Engine.Playing || w.IsActive)) return;
+                byte[] data = file;
+                file = null;
+                Install(app, w, self, found, data);
+                return;
+            }
+            if (!AutoUpdate || DateTime.UtcNow < next) return;
+            next = DateTime.UtcNow.AddHours(6);
+            check(false);
+        };
+        timer.Start();
+    }
+
+    static void Install(Application app, PlayerWindow w, string self, Release release, byte[] data)
+    {
+        try
+        {
+            Updater.Replace(data, self, release.Version);
+            try { Process.Start(self, "--updated " + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " " + State(w)); }
+            catch { Updater.Restore(self); throw; }
+            Station.Log("плеер: поставлена версия " + release.Version);
+            app.Shutdown();
+        }
+        catch (Exception e)
+        {
+            Updater.End();
+            Station.Log("плеер: обновление — " + e.Message);
+            w.Notify("Не удалось обновиться", false);
+        }
+    }
+
+    // --shot файл.png раздел [папка настроек] — снимок окна без показа на экране
+    static int Shot(string[] args)
+    {
+        if (args.Length > 3) Library.Home = args[3];
+        Station.Init();
+        Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Library.Load();
+        Engine.Init(app.Dispatcher);
+        new PlayerWindow().Render(args[2], args[1]);
+        return 0;
+    }
+}

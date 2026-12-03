@@ -1,0 +1,129 @@
+// Плейлисты Яндекс Музыки для плеера: список, треки и «Мне нравится». Играют их колонка или приложение
+// «Яндекс Музыка»: своего способа проигрывать эти треки у сторонней программы нет
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+sealed class YmList
+{
+    public string Kind = "", Title = "", Cover = "";
+    public int Count;
+}
+
+static partial class Station
+{
+    public static bool LoggedIn { get { lock (sync) return xToken != null; } }
+    public static string Login { get { lock (sync) return account; } }
+
+    // плейлисты аккаунта; «Мне нравится» (номер 3) окно показывает отдельно
+    public static List<YmList> YmLists()
+    {
+        IList r = Get(Api(MusicApi + "/users/" + Uid() + "/playlists/list"), "result") as IList;
+        List<YmList> res = new List<YmList>();
+        if (r != null)
+            foreach (object o in r)
+            {
+                Dictionary<string, object> d = Obj(o);
+                YmList l = new YmList { Kind = Str(d, "kind"), Title = Str(d, "title"), Count = (int)Num(d, "trackCount"), Cover = CoverOf(d) };
+                if (Regex.IsMatch(l.Kind, "^[0-9]{1,12}$") && l.Kind != "3") res.Add(l);
+            }
+        return res;
+    }
+
+    static string CoverOf(Dictionary<string, object> d)
+    {
+        Dictionary<string, object> c = Obj(Get(d, "cover"));
+        string u = Str(c, "uri");
+        if (u.Length == 0)
+        {
+            IList items = Get(c, "itemsUri") as IList;
+            if (items != null && items.Count > 0) u = Convert.ToString(items[0]);
+        }
+        return u.Length > 0 ? u : Str(d, "ogImage");
+    }
+
+    public static List<Song> YmSongs(string kind)
+    {
+        if (!Regex.IsMatch(kind ?? "", "^[0-9]{1,12}$")) return new List<Song>();
+        IList tracks = Get(Obj(Get(Api(MusicApi + "/users/" + Uid() + "/playlists/" + kind), "result")), "tracks") as IList;
+        List<Song> res = new List<Song>();
+        List<string> bare = new List<string>();
+        if (tracks != null)
+            foreach (object o in tracks)
+            {
+                Dictionary<string, object> item = Obj(o), t = Obj(Get(item, "track"));
+                if (t != null) res.Add(YmSong(t));
+                else if (Str(item, "id").Length > 0) bare.Add(Str(item, "id"));
+            }
+        /* иногда приходят только номера — подробности берём пачками */
+        for (int i = 0; i < bare.Count; i += 200)
+        {
+            string ids = string.Join(",", bare.GetRange(i, Math.Min(200, bare.Count - i)).ToArray());
+            IList more = Get(Api("POST", MusicApi + "/tracks", "track-ids=" + Uri.EscapeDataString(ids)), "result") as IList;
+            if (more != null) foreach (object o in more) res.Add(YmSong(Obj(o)));
+        }
+        return res;
+    }
+
+    static Song YmSong(Dictionary<string, object> t)
+    {
+        Song s = new Song { Id = Str(t, "id"), Title = Str(t, "title"), Duration = Num(t, "durationMs") / 1000, CoverUri = Str(t, "coverUri") };
+        if (Str(t, "version").Length > 0) s.Title += " (" + Str(t, "version") + ")";
+        s.Available = !(Get(t, "available") is bool) || Bool(t, "available");
+        List<string> names = new List<string>();
+        IList artists = Get(t, "artists") as IList;
+        if (artists != null) foreach (object a in artists) names.Add(Str(Obj(a), "name"));
+        s.Artist = string.Join(", ", names.ToArray());
+        IList albums = Get(t, "albums") as IList;
+        if (albums != null && albums.Count > 0) { s.AlbumId = Str(Obj(albums[0]), "id"); s.Album = Str(Obj(albums[0]), "title"); }
+        return s;
+    }
+
+    // обложка для списков: без общего запоминания последней картинки — их на экране много сразу
+    public static byte[] Picture(string uri, string size)
+    {
+        uri = uri ?? "";
+        if (!IsCover(uri)) return null;
+        return Download((uri.StartsWith("https://") ? uri : "https://" + uri).Replace("%%", size), 4 << 20);
+    }
+
+    // включить на колонке трек (type = track) или свой плейлист (type = playlist, id — его номер).
+    // null — команда отправлена, иначе — что пошло не так
+    public static string YmPlay(string type, string id)
+    {
+        lock (sync) if (phase != "connected") return "Колонка не подключена";
+        try
+        {
+            if (type == "playlist") id = Uid() + ":" + id;
+            Dictionary<string, object> p = new Dictionary<string, object>();
+            p["command"] = "playMusic"; p["type"] = type; p["id"] = id;
+            if (!Send(p)) return "Колонка не ответила";
+            Report("плеер → колонка: " + type + " " + id);
+            return null;
+        }
+        catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
+    }
+}
+
+// адреса Яндекс Музыки и открытие их на компьютере
+static class Ym
+{
+    public static string TrackPath(Song s) { return (s.AlbumId.Length > 0 ? "album/" + s.AlbumId + "/" : "") + "track/" + s.Id; }
+    public static string ListPath(string kind) { return Quick.Address(Quick.Liked, Station.Login) == "collection" ? "collection" : "users/" + Station.Login + "/playlists/" + kind; }
+    public static string Url(string path) { return "https://music.yandex.ru/" + path; }
+
+    // в приложении «Яндекс Музыка», а без него — на сайте
+    public static bool Open(string path)
+    {
+        if (!Regex.IsMatch(path ?? "", "^[A-Za-z0-9._@/-]+$")) return false;
+        try
+        {
+            if (Quick.App != null) Process.Start(Quick.App, "\"yandexmusic://" + path + "\"");
+            else Process.Start(Url(path));
+            return true;
+        }
+        catch (Exception e) { Station.Log("плеер: не открылось — " + e.Message); return false; }
+    }
+}

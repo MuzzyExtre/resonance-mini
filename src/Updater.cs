@@ -26,7 +26,7 @@ static class Updater
 {
     const string Latest = "https://api.github.com/repos/MuzzyExtre/resonance-mini/releases/latest";
     const string Downloads = "https://github.com/MuzzyExtre/resonance-mini/releases/download/";
-    const string AssetName = "ResonanceMini.exe";
+    public static string Asset = "ResonanceMini.exe";   // какой файл релиза — эта программа
     const int MaxSize = 50 << 20;
     static int busy;
 
@@ -51,8 +51,29 @@ static class Updater
         return r.Version > Current ? r : null;
     }
 
+    // другая программа из того же релиза (плеер): скачать, проверить и положить в exe
+    public static void Fetch(string asset, string exe)
+    {
+        Release r = Parse(Encoding.UTF8.GetString(Get(Latest, "application/vnd.github+json", 2 << 20)), asset);
+        if (r == null) throw new Exception("в последнем релизе нет " + asset);
+        byte[] data = Download(r);
+        string fresh = exe + ".new";
+        File.WriteAllBytes(fresh, data);
+        try { CheckVersion(fresh, r.Version); File.Move(fresh, exe); }
+        finally { try { if (File.Exists(fresh)) File.Delete(fresh); } catch { } }
+    }
+
+    static void CheckVersion(string file, Version expected)
+    {
+        FileVersionInfo info = FileVersionInfo.GetVersionInfo(file);
+        if (new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) != expected)
+            throw new Exception("в файле не та версия, что в релизе");
+    }
+
+    public static Release Parse(string json) { return Parse(json, Asset); }
+
     // описание релиза из ответа GitHub; null — черновик, пробный или без проверяемого exe
-    public static Release Parse(string json)
+    public static Release Parse(string json, string asset)
     {
         Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
         if (d == null || Value(d, "draft") == "True" || Value(d, "prerelease") == "True") return null;
@@ -62,7 +83,7 @@ static class Updater
         foreach (object o in (IList)assets)
         {
             Dictionary<string, object> a = o as Dictionary<string, object>;
-            if (a == null || Value(a, "name") != AssetName) continue;
+            if (a == null || Value(a, "name") != asset) continue;
             string url = Value(a, "browser_download_url");
             Match digest = Regex.Match(Value(a, "digest"), "^sha256:([0-9a-fA-F]{64})$");
             long size;
@@ -134,9 +155,7 @@ static class Updater
         File.WriteAllBytes(fresh, data);
         try
         {
-            FileVersionInfo info = FileVersionInfo.GetVersionInfo(fresh);
-            if (new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) != expected)
-                throw new Exception("в файле не та версия, что в релизе");
+            CheckVersion(fresh, expected);
             if (File.Exists(old)) File.Delete(old);
             File.Move(exe, old);
             try { File.Move(fresh, exe); }
