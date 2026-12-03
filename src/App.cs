@@ -17,13 +17,14 @@ using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 /* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
-    public bool Top = true, Mini, Overlay, Clear, AutoUpdate = true;
+    public bool Top = true, Mini, Overlay, Clear, Taskbar, AutoUpdate = true;
+    public double BarOffset;                      // сдвиг полосы на панели задач
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -44,6 +45,8 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("taskbar")) s.Taskbar = d["taskbar"] is bool && (bool)d["taskbar"];
+                if (d.ContainsKey("barOffset")) s.BarOffset = Convert.ToDouble(d["barOffset"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("clear")) s.Clear = d["clear"] is bool && (bool)d["clear"];
                 if (d.ContainsKey("autoUpdate")) s.AutoUpdate = !(d["autoUpdate"] is bool) || (bool)d["autoUpdate"];
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
@@ -67,6 +70,8 @@ sealed class Settings
         d["mini"] = Mini;
         d["overlay"] = Overlay;
         d["clear"] = Clear;
+        d["taskbar"] = Taskbar;
+        d["barOffset"] = Math.Round(BarOffset);
         d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
@@ -120,6 +125,8 @@ static class App
             w.SetMini(set.Mini, false);
             w.SetClear(set.Clear, false);
             if (set.Overlay) w.SetOverlay(true, false);
+            w.BarOffset = set.BarOffset;
+            if (set.Taskbar) w.SetTaskbar(true, false);
             Place(w, set);
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
@@ -137,9 +144,9 @@ static class App
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Save(); };
             w.LocationChanged += (s, e) => { Point at = w.Home; set.X = at.X; set.Y = at.Y; };
-            w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.Save(); };   // место сохраняется сразу, а не только при выходе
+            w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.BarOffset = w.BarOffset; set.Save(); };   // место сохраняется сразу, а не только при выходе
             w.GetAutoUpdate = () => set.AutoUpdate;
             w.SetAutoUpdate = on => { set.AutoUpdate = on; set.Save(); };
             w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
@@ -312,7 +319,7 @@ static class App
         if (full.Contains("+overlay")) w.SetOverlay(true, false);
         w.Preview(s, s.HasTrack ? cover : null, hover);
         FrameworkElement root;
-        if (state == "menu") root = w.BuildMenu();
+        if (state == "menu") root = w.BuildMenu(args.Length > 3 && args[3].StartsWith("page:") ? args[3].Substring(5) : "");
         else
         {
             root = (FrameworkElement)w.Content;

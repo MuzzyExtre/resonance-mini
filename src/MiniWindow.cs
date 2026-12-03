@@ -193,7 +193,7 @@ sealed class SeekBar : Grid
     }
 }
 
-sealed class MiniWindow : Window
+sealed partial class MiniWindow : Window
 {
     const double CardW = 408, MiniW = 272, Pad = 12, Art = 68, QrSize = 176;
     const double MinScale = 0.6, MaxScale = 2, MaxFade = 1, Grip = 7;
@@ -505,6 +505,7 @@ sealed class MiniWindow : Window
         card.MouseLeftButtonDown += (s, e) =>
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
+            if (taskbar) { DragBar(); if (Moved != null) Moved(); return; }
             try { DragMove(); } catch { }
             if (docked) Dock(Home);
             if (Moved != null) Moved();
@@ -512,7 +513,8 @@ sealed class MiniWindow : Window
         card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowMenu(null); };
         card.MouseWheel += (s, e) =>
         {
-            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) Zoom(scale + Math.Sign(e.Delta) * 0.1);
+            if (taskbar) Wheel(e.Delta);
+            else if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) Zoom(scale + Math.Sign(e.Delta) * 0.1);
             else Wheel(e.Delta);
         };
         card.MouseEnter += (s, e) => { Hover(true); Unfold(true); };
@@ -522,17 +524,21 @@ sealed class MiniWindow : Window
         MouseLeave += (s, e) => { hovered = false; ApplyFade(true); };
         SizeChanged += (s, e) => KeepCorner();
         /* место из настроек — это место обложки: ставим оверлей, когда окно уже на экране */
-        Loaded += (s, e) => { if (Folding && !docked) Dock(new Point(Left, Top)); };
+        Loaded += (s, e) =>
+        {
+            if (Folding && !docked) Dock(new Point(Left, Top));
+            if (taskbar && !barDocked) { floating = new Point(Left, Top); DockBar(); }
+        };
         /* размер — за края и углы, пропорции сохраняются */
         card.PreviewMouseMove += (s, e) =>
         {
             if (dragEdge != 0) Resize(e);
-            else card.Cursor = Folding && !open ? null : EdgeCursor(EdgeAt(e.GetPosition(card)));
+            else card.Cursor = taskbar || (Folding && !open) ? null : EdgeCursor(EdgeAt(e.GetPosition(card)));
         };
         card.MouseLeave += (s, e) => { if (dragEdge == 0) card.Cursor = null; };
         card.PreviewMouseLeftButtonDown += (s, e) =>
         {
-            int edge = Folding && !open ? 0 : EdgeAt(e.GetPosition(card));
+            int edge = taskbar || (Folding && !open) ? 0 : EdgeAt(e.GetPosition(card));
             if (edge == 0) return;
             e.Handled = true;
             dragEdge = edge; dragScale = scale;
@@ -600,7 +606,7 @@ sealed class MiniWindow : Window
     // ---------- обычный и мини-вид ----------
     public void SetMini(bool on, bool save)
     {
-        if (on) LeaveOverlay();
+        if (on) { LeaveOverlay(); LeaveTaskbar(); }
         mini = on;
         ShowState(last);
         if (save) Saved();
@@ -611,6 +617,7 @@ sealed class MiniWindow : Window
         if (on == overlay) return;
         if (on)
         {
+            LeaveTaskbar();
             /* обложка остаётся у того угла, ближе к которому стояло окно */
             Point cover = new Point(Left, Top);
             if (IsLoaded)
@@ -640,12 +647,16 @@ sealed class MiniWindow : Window
         if (!overlay) return;
         if (watch != null) watch.Stop();
         StopAnimation();
+        bool placed = docked;
+        Point cover = Home;
         overlay = false; open = false; docked = false; mirrored = false; reveal = revealTo = 0;
         DrawReveal();
+        /* окно оверлея шире обложки на поле — возвращаем обычное окно туда, где стояла обложка */
+        if (placed) { Left = cover.X; Top = cover.Y; }
     }
 
     // место обложки в покое — оно и запоминается
-    public Point Home { get { return docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
+    public Point Home { get { return taskbar && barDocked ? floating : docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
 
     double CoverX { get { return mirrored ? MiniW - Pad - Art : Pad; } }
 
@@ -906,6 +917,7 @@ sealed class MiniWindow : Window
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
         login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
         moreLogin.Visibility = linking || Compact ? Visibility.Visible : Visibility.Collapsed;
+        if (ApplyBar(linking, s)) { redock = false; return; }
         ApplyView(linking);
         if (overlay && linking) { redock = true; docked = false; DrawReveal(); }
         else if (redock)
@@ -1184,6 +1196,7 @@ sealed class MiniWindow : Window
     void ApplyCorners()
     {
         bool square = hwnd != IntPtr.Zero && (under == null || !under.Ok);   // размыт весь прямоугольник — углы прямые
+        if (taskbar && login.Visibility != Visibility.Visible) { card.Clip = null; SyncGlass(); return; }
         bool part = Folding;
         double r = square ? 0 : part ? shownRadius : radius;
         frame.CornerRadius = new CornerRadius(r);
@@ -1406,6 +1419,7 @@ sealed class MiniWindow : Window
         Image art = artFront ? artB : artA, artOld = artFront ? artA : artB;
         Border g = artFront ? glowB : glowA, gOld = artFront ? glowA : glowB;
         art.Source = img; ((Image)g.Child).Source = img;
+        BarCover(img);
         Panel.SetZIndex(art, 2); Panel.SetZIndex(artOld, 1);
         Panel.SetZIndex(g, 2); Panel.SetZIndex(gOld, 1);
         art.Opacity = 0; g.Opacity = 0;
@@ -1416,6 +1430,7 @@ sealed class MiniWindow : Window
 
     void ClearCover()
     {
+        BarCover(null);
         Ui.Fade(artA, 0, 300); Ui.Fade(artB, 0, 300); Ui.Fade(glowA, 0, 400); Ui.Fade(glowB, 0, 400);
         seek.Accent = Colors.White;
     }
@@ -1481,7 +1496,7 @@ sealed class MiniWindow : Window
 
     // ---------- меню ----------
     Popup menu;    // открытое меню — общее или «Поделиться»
-    void ShowMenu(UIElement anchor) { OpenPopup(BuildMenu(), anchor); }
+    void ShowMenu(UIElement anchor) { OpenPopup(BuildMenu(""), anchor); }
 
     void OpenPopup(Border box, UIElement anchor)
     {
@@ -1494,56 +1509,120 @@ sealed class MiniWindow : Window
         menu.IsOpen = true;
     }
 
-    public Border BuildMenu()
+    /* меню: главная страница и разделы. Раздел открывается в том же окошке, «‹» возвращает назад */
+    public Border BuildMenu(string page)
+    {
+        Border box = MenuBox(null);
+        Fill(box, page);
+        return box;
+    }
+
+    void Fill(Border box, string page)
     {
         StackPanel items = new StackPanel();
         Snapshot station = Station.Snap();
         bool linked = Sources.Linked(station);
-        AddSources(items, linked);
-        items.Children.Add(Rule());
-        if (station.Phase == "connected")
+        if (page.Length > 0)
         {
-            items.Children.Add(MenuItem("Включить на Станции по ссылке (Ctrl+V)", null, PlayClipboard));
+            string name = page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки";
+            items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, "")));
             items.Children.Add(Rule());
         }
-        items.Children.Add(MenuItem("Мини-вид — только обложка и кнопки", mini, () => SetMini(!mini, true)));
-        items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => SetOverlay(!overlay, true)));
-        items.Children.Add(MenuItem("Фон: матовое стекло", !clear, () => SetClear(false, true)));
-        items.Children.Add(MenuItem("Фон: прозрачное стекло", clear, () => SetClear(true, true)));
-        items.Children.Add(FadeRow());
-        items.Children.Add(GlowRow());
-        if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
-        if (Math.Abs(scale - 1) > 0.01)
-            items.Children.Add(MenuItem("Обычный размер (сейчас " + Ui.Percent(scale) + ")", null, () => Zoom(1)));
-        items.Children.Add(Rule());
-        items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
-        bool auto = GetAutostart != null && GetAutostart();
-        items.Children.Add(MenuItem("Запускать вместе с Windows", auto, () => { if (SetAutostart != null) SetAutostart(!auto); }));
-        bool autoUpdate = GetAutoUpdate != null && GetAutoUpdate();
-        items.Children.Add(MenuItem("Обновлять автоматически", autoUpdate, () => { if (SetAutoUpdate != null) SetAutoUpdate(!autoUpdate); }));
-        items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
-        items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
-        items.Children.Add(Rule());
-        if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
-        else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));
-        else items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
-        items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
-        if (linked && station.Account.Length > 0)
+        if (page == "view")
         {
-            /* куда уходят лайки — чтобы не искать их в другом аккаунте Музыки */
-            TextBlock acc = Ui.Label("Аккаунт Яндекса: " + station.Account, 11, Ui.Faint, FontWeights.Normal, Ui.Text);
-            acc.Margin = new Thickness(26, 4, 12, 6);
-            items.Children.Add(acc);
+            items.Children.Add(MenuItem("Классический", !mini && !overlay && !taskbar, () => { SetMini(false, false); SetOverlay(false, false); SetTaskbar(false, false); Saved(); }));
+            items.Children.Add(MenuItem("Мини — обложка и кнопки", mini, () => { SetTaskbar(false, false); SetOverlay(false, false); SetMini(true, true); }));
+            items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => { SetTaskbar(false, false); SetOverlay(true, true); }));
+            items.Children.Add(MenuItem("Панель задач — кнопки на панели", taskbar, () => SetTaskbar(true, true)));
         }
-        return MenuBox(items);
+        else if (page == "look")
+        {
+            if (taskbar) items.Children.Add(Note("На панели задач фон — сама панель"));
+            else
+            {
+                items.Children.Add(MenuItem("Фон: матовое стекло", !clear, () => SetClear(false, true)));
+                items.Children.Add(MenuItem("Фон: прозрачное стекло", clear, () => SetClear(true, true)));
+                items.Children.Add(FadeRow());
+                items.Children.Add(GlowRow());
+                if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
+                if (Math.Abs(scale - 1) > 0.01)
+                    items.Children.Add(MenuItem("Обычный размер (сейчас " + Ui.Percent(scale) + ")", null, () => Zoom(1)));
+            }
+        }
+        else if (page == "source") AddSources(items, linked);
+        else if (page == "settings")
+        {
+            items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = taskbar || !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
+            bool auto = GetAutostart != null && GetAutostart();
+            items.Children.Add(MenuItem("Запускать вместе с Windows", auto, () => { if (SetAutostart != null) SetAutostart(!auto); }));
+            bool autoUpdate = GetAutoUpdate != null && GetAutoUpdate();
+            items.Children.Add(MenuItem("Обновлять автоматически", autoUpdate, () => { if (SetAutoUpdate != null) SetAutoUpdate(!autoUpdate); }));
+            items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
+            items.Children.Add(Rule());
+            if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
+            else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));
+            else items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
+            /* куда уходят лайки — чтобы не искать их в другом аккаунте Музыки */
+            if (linked && station.Account.Length > 0) items.Children.Add(Note("Аккаунт Яндекса: " + station.Account));
+        }
+        else
+        {
+            string view = taskbar ? "панель задач" : overlay ? "оверлей" : mini ? "мини" : "классический";
+            string choice = Sources.Choice;
+            if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
+            string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
+            items.Children.Add(NavItem("Вид", view, () => Fill(box, "view")));
+            items.Children.Add(NavItem("Оформление", "", () => Fill(box, "look")));
+            items.Children.Add(NavItem("Источник", source, () => Fill(box, "source")));
+            items.Children.Add(NavItem("Настройки", "", () => Fill(box, "settings")));
+            items.Children.Add(Rule());
+            if (station.Phase == "connected") items.Children.Add(MenuItem("Включить на Станции по ссылке (Ctrl+V)", null, PlayClipboard));
+            if (!linked && !Sources.Connecting) items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
+            items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
+            items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
+        }
+        box.Child = items;
+    }
+
+    static TextBlock Note(string text)
+    {
+        TextBlock t = Ui.Label(text, 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        t.Margin = new Thickness(26, 6, 12, 6);
+        t.MaxWidth = 260;
+        t.TextWrapping = TextWrapping.Wrap;
+        return t;
+    }
+
+    // строка раздела: название, текущее значение и «›»; меню не закрывает
+    UIElement NavItem(string text, string value, Action act)
+    {
+        SolidColorBrush bg = Ui.Brush(0, 255, 255, 255);
+        Grid row = new Grid { MinWidth = 240, Background = Brushes.Transparent };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bool back = text.StartsWith("‹");
+        TextBlock t = Ui.Label(text, 13, Ui.White, back ? FontWeights.SemiBold : FontWeights.Normal, Ui.Text);
+        t.Margin = new Thickness(0, 8, 12, 8);
+        Grid.SetColumn(t, 1);
+        row.Children.Add(t);
+        if (!back)
+        {
+            TextBlock v = Ui.Label((value.Length > 0 ? value + "  " : "") + "›", 12.5, Ui.Dim, FontWeights.Normal, Ui.Text);
+            v.Margin = new Thickness(0, 0, 12, 0); v.VerticalAlignment = VerticalAlignment.Center; v.MaxWidth = 150;
+            Grid.SetColumn(v, 2);
+            row.Children.Add(v);
+        }
+        Border wrap = new Border { CornerRadius = new CornerRadius(8), Child = row, Background = bg, Cursor = Cursors.Hand };
+        wrap.MouseEnter += (s, e) => Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100);
+        wrap.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150);
+        wrap.MouseLeftButtonUp += (s, e) => { e.Handled = true; act(); };
+        return wrap;
     }
 
     // «Источник»: само выбирает то, что играет, или всегда одно и то же
     void AddSources(StackPanel items, bool linked)
     {
-        TextBlock head = Ui.Label("Источник", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
-        head.Margin = new Thickness(26, 6, 12, 2);
-        items.Children.Add(head);
         string choice = Sources.Choice;
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;   // Станцию отключили — работает «Авто»
         List<string> apps = Players.Apps();
