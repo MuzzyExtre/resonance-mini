@@ -674,6 +674,7 @@ sealed partial class MiniWindow : Window
         cover.Y = Clamp(cover.Y, sy + Pad * scale, sy + SystemParameters.VirtualScreenHeight - (Art + Pad) * scale);
         Rect area = WorkArea();
         bool side = cover.X + Art * scale / 2 > area.Left + area.Width / 2;
+        bool flipped = docked && side != mirrored;
         if (side != mirrored) { mirrored = side; ShowState(last); }
         UpdateLayout();
         /* пока окно переезжает, отвечаем местом обложки, куда оно встаёт, — именно это и сохраняется */
@@ -681,6 +682,12 @@ sealed partial class MiniWindow : Window
         Left = cover.X - CoverX * scale; Top = cover.Y - Pad * scale;
         docked = true;
         moving = null;
+        if (flipped && open && IsVisible)
+        {
+            reveal = revealFrom = 0; revealTo = 1;
+            clock.Restart();
+            if (!animating) { animating = true; CompositionTarget.Rendering += Step; }
+        }
         DrawReveal();
     }
 
@@ -775,10 +782,13 @@ sealed partial class MiniWindow : Window
     {
         if (overlay || taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
         Rect area = WorkArea();
-        bool side = Left + ActualWidth / 2 > area.Left + area.Width / 2;
+        double middle = area.Left + area.Width / 2, at = Left + ActualWidth / 2;
+        bool side = at > middle + (mirrored ? -24 : 24);   // у самой середины не мечемся туда-сюда
         if (side == mirrored) return;
+        Point[] before = Spots();
         mirrored = side;
         ShowState(last);
+        Slide(before);
     }
 
     // для снимков без экрана

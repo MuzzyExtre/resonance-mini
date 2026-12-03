@@ -94,7 +94,7 @@ sealed partial class MiniWindow
     // раз в 400 мс: стоим на панели или, пока что-то на весь экран, показываемся обычным виджетом
     void WatchBar()
     {
-        if (!taskbar && !suspended) return;
+        if ((!taskbar && !suspended) || changing) return;
         TaskPanel p = Chosen(Panels());
         if (p != null && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
         {
@@ -104,7 +104,7 @@ sealed partial class MiniWindow
             if (fullTicks >= (full ? 2 : 3))
             {
                 fullTicks = 0;
-                if (full) Suspend(); else Resume();
+                if (full) Morph(Suspend); else Morph(Resume);
                 return;
             }
         }
