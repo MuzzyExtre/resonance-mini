@@ -236,7 +236,7 @@ static class Thumbs
     }
 }
 
-sealed class PlayerWindow : Window
+sealed partial class PlayerWindow : Window
 {
     static readonly Color PanelColor = Color.FromRgb(0x12, 0x12, 0x12), GoldColor = Color.FromRgb(0xFF, 0xDB, 0x4D);
     static readonly Brush Black = new SolidColorBrush(Colors.Black), PanelBack = new SolidColorBrush(PanelColor), Gold = new SolidColorBrush(GoldColor),
@@ -309,6 +309,7 @@ sealed class PlayerWindow : Window
         Thumbs.Ui = Dispatcher;
         snapper = Sources.Snap;
         Title = "Resonance Плеер";
+        Frameless();
         Rect area = SystemParameters.WorkArea;
         MinWidth = 960; MinHeight = 600;
         Width = Math.Max(MinWidth, Math.Min(Library.Width, area.Width - 32));
@@ -332,9 +333,13 @@ sealed class PlayerWindow : Window
         };
 
         Grid root = new Grid();
+        rootGrid = root;
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TopHeight) });
         root.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(BarHeight) });
-        Grid body = new Grid { Margin = new Thickness(8, 8, 8, 0) };
+        root.Children.Add(TopRow());
+        Grid body = new Grid { Margin = new Thickness(8, 0, 8, 0) };
+        Grid.SetRow(body, 1);
         sideCol = new ColumnDefinition { Width = new GridLength(272) };
         paneGap = new ColumnDefinition { Width = new GridLength(8) };
         paneCol = new ColumnDefinition { Width = new GridLength(PaneWidth) };
@@ -352,11 +357,21 @@ sealed class PlayerWindow : Window
         body.Children.Add(pane);
         root.Children.Add(body);
         UIElement bottom = Bar();
-        Grid.SetRow(bottom, 1);
+        Grid.SetRow(bottom, 2);
         root.Children.Add(bottom);
-        root.Children.Add(Toaster());
+        UIElement toaster = Toaster();
+        Grid.SetRow(toaster, 1);
+        root.Children.Add(toaster);
         Content = root;
         ShowPane(Library.NowPane);
+        PaneTab("track");
+        ShowSleep();
+        /* боковые кнопки мыши — назад и вперёд по разделам */
+        PreviewMouseDown += (s, e) =>
+        {
+            if (e.ChangedButton == MouseButton.XButton1) { e.Handled = true; Travel(-1); }
+            else if (e.ChangedButton == MouseButton.XButton2) { e.Handled = true; Travel(1); }
+        };
 
         PreviewKeyDown += Keys;
         AllowDrop = true;
@@ -423,6 +438,8 @@ sealed class PlayerWindow : Window
             Glass.DwmSetWindowAttribute(h, 35, ref caption, 4);
             Glass.DwmSetWindowAttribute(h, 36, ref text, 4);
             Glass.DwmSetWindowAttribute(h, 34, ref edge, 4);
+            int round = 2;
+            Glass.DwmSetWindowAttribute(h, 33, ref round, 4);
         }
         catch { }
     }
@@ -436,7 +453,15 @@ sealed class PlayerWindow : Window
     }
 
     // узкое окно: левая колонка уже
-    void Fit(double width) { sideCol.Width = new GridLength(width < 1240 ? 236 : 272); }
+    bool narrowBar;
+
+    void Fit(double width)
+    {
+        sideCol.Width = new GridLength(width < 1240 ? 236 : 272);
+        searchBox.Width = width < 1120 ? 300 : 440;
+        narrowBar = width < 1180;
+        loud.Width = narrowBar ? 84 : 104;
+    }
 
     // значок программы: тот же квадрат с переходом цвета и «играть», что у exe
     static Border Brand(double size)
@@ -461,14 +486,7 @@ sealed class PlayerWindow : Window
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        StackPanel logo = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 18, 12, 6) };
-        logo.Children.Add(Brand(30));
-        TextBlock name = Ui.Label("Resonance", 19, Ui.White, FontWeights.Bold, Ui.Display);
-        name.VerticalAlignment = VerticalAlignment.Center;
-        name.Margin = new Thickness(11, 0, 0, 2);
-        logo.Children.Add(name);
-        g.Children.Add(logo);
-        ScrollViewer sv = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Padding = new Thickness(8, 0, 2, 8) };
+        ScrollViewer sv = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Padding = new Thickness(8, 12, 2, 8) };
         Grid.SetRow(sv, 1);
         g.Children.Add(sv);
         foot = new Border { Margin = new Thickness(8, 6, 8, 8), CornerRadius = new CornerRadius(8), Background = CardBack, Padding = new Thickness(10, 9, 6, 9) };
@@ -696,13 +714,12 @@ sealed class PlayerWindow : Window
     {
         double w = mainWidth;
         Resources["AlbumCol"] = w < 600 ? new GridLength(0) : Star(0.75);
-        searchBox.Width = w < 560 ? 190 : 280;
         double tile = w < 620 ? 136 : 188;
         headArt.Width = headArt.Height = tile;
         headGlyph.FontSize = tile * 0.35;
         string title = heading.Text;
         double size = title.Length <= 14 ? 52 : title.Length <= 22 ? 42 : title.Length <= 32 ? 34 : 28;
-        double room = Math.Max(150, w - tile - 24 * 3 - 16);
+        double room = Math.Max(150, w - (headArt.Visibility == Visibility.Visible ? tile + 24 : 0) - 24 * 2 - 16);
         /* самое длинное слово должно влезть в строку, всё название — в две */
         string longest = "";
         foreach (string word in title.Split(' ')) if (word.Length > longest.Length) longest = word;
@@ -722,7 +739,7 @@ sealed class PlayerWindow : Window
         band.GradientStops.Add(headStop);
         band.GradientStops.Add(new GradientStop(Color.FromArgb(0, PanelColor.R, PanelColor.G, PanelColor.B), 1));
         head = new StackPanel { Background = band };
-        Grid top = new Grid { Margin = new Thickness(24, 78, 24, 0) };
+        Grid top = new Grid { Margin = new Thickness(24, 60, 24, 0) };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
@@ -754,7 +771,7 @@ sealed class PlayerWindow : Window
     // верхняя полоса: поиск, а когда шапка уехала — название раздела и «играть» на её цвете
     UIElement TopBar()
     {
-        Grid bar = new Grid { Height = 64, VerticalAlignment = VerticalAlignment.Top };
+        Grid bar = new Grid { Height = 58, VerticalAlignment = VerticalAlignment.Top };
         topTint = new SolidColorBrush(Color.FromRgb(0x1D, 0x2F, 0x5E));
         topBack = new Border { Background = topTint, Opacity = 0, CornerRadius = new CornerRadius(10, 10, 0, 0), IsHitTestVisible = false };
         bar.Children.Add(topBack);
@@ -779,23 +796,6 @@ sealed class PlayerWindow : Window
         status.Margin = new Thickness(16, 0, 16, 0);
         Grid.SetColumn(status, 1);
         row.Children.Add(status);
-        searchBox = new Grid { Width = 280, Height = 38, VerticalAlignment = VerticalAlignment.Center };
-        search = new TextBox { Padding = new Thickness(36, 0, 12, 1) };
-        TextBlock glass = Ui.Label(SearchGlyph, 14, Ui.Dim, FontWeights.Normal, Ui.Icons);
-        glass.Margin = new Thickness(14, 0, 0, 0);
-        glass.VerticalAlignment = VerticalAlignment.Center;
-        glass.HorizontalAlignment = HorizontalAlignment.Left;
-        glass.IsHitTestVisible = false;
-        TextBlock hint = Ui.Label("Искать в этом списке", 13.5, Ui.Faint, FontWeights.Normal, Ui.Text);
-        hint.Margin = new Thickness(38, 0, 0, 1);
-        hint.VerticalAlignment = VerticalAlignment.Center;
-        hint.IsHitTestVisible = false;
-        search.TextChanged += (s, e) => { hint.Visibility = search.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible; Rows(); };
-        searchBox.Children.Add(search);
-        searchBox.Children.Add(glass);
-        searchBox.Children.Add(hint);
-        Grid.SetColumn(searchBox, 2);
-        row.Children.Add(searchBox);
         bar.Children.Add(row);
         return bar;
     }
@@ -857,22 +857,29 @@ sealed class PlayerWindow : Window
         LinearGradientBrush band = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
         band.GradientStops.Add(paneStop);
         band.GradientStops.Add(new GradientStop(Color.FromArgb(0, PanelColor.R, PanelColor.G, PanelColor.B), 1));
-        g.Children.Add(new Border { Height = 560, VerticalAlignment = VerticalAlignment.Top, Background = band, IsHitTestVisible = false });
-        StackPanel p = new StackPanel { Margin = new Thickness(16, 14, 16, 18) };
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
+        Border bandBox = new Border { Height = 560, VerticalAlignment = VerticalAlignment.Top, Background = band, IsHitTestVisible = false };
+        Grid.SetRowSpan(bandBox, 2);
+        g.Children.Add(bandBox);
+        StackPanel p = new StackPanel { Margin = new Thickness(16, 4, 16, 18) };
 
-        Grid top = new Grid();
-        TextBlock cap = Ui.Label("Сейчас играет", 15, Ui.White, FontWeights.Bold, Ui.Text);
-        cap.VerticalAlignment = VerticalAlignment.Center;
+        Grid top = new Grid { Margin = new Thickness(14, 12, 10, 6) };
+        StackPanel tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        tabTrack = TabChip("Сейчас играет", () => PaneTab("track"));
+        tabLyrics = TabChip("Текст", () => PaneTab("lyrics"));
+        tabs.Children.Add(tabTrack);
+        tabs.Children.Add(tabLyrics);
         IconButton close = new IconButton(CloseGlyph, 30, 11, false);
         close.HorizontalAlignment = HorizontalAlignment.Right;
         close.GlyphBrush = Ui.Dim;
         Ui.Tip(close, "Скрыть панель");
         close.Click += () => ShowPane(false);
-        top.Children.Add(cap);
+        top.Children.Add(tabs);
         top.Children.Add(close);
-        p.Children.Add(top);
+        g.Children.Add(top);
 
-        npArt = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+        npArt = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         npGlow = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, IsHitTestVisible = false, Margin = new Thickness(18, 34, 18, 4), Effect = new BlurEffect { Radius = 60 } };
         Border plate = new Border
         {
@@ -993,7 +1000,12 @@ sealed class PlayerWindow : Window
         nextCard.MouseLeftButtonUp += (s, e) => Go("queue");
         p.Children.Add(nextCard);
 
-        g.Children.Add(new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
+        trackScroll = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+        Grid.SetRow(trackScroll, 1);
+        g.Children.Add(trackScroll);
+        UIElement words = LyricsView();
+        Grid.SetRow(words, 1);
+        g.Children.Add(words);
         return Plate(g);
     }
 
@@ -1112,8 +1124,13 @@ sealed class PlayerWindow : Window
         bar.Children.Add(center);
 
         StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        lyricsButton = new IconButton(MicGlyph, 34, 15, false);
         paneButton = new IconButton(PaneGlyph, 34, 15, false);
         queueButton = new IconButton(QueueGlyph, 34, 15, false);
+        sleepButton = new IconButton(MoonGlyph, 34, 14, false);
+        sleepLeft = Ui.Label("", 11.5, Gold, FontWeights.SemiBold, Ui.Text);
+        sleepLeft.VerticalAlignment = VerticalAlignment.Center;
+        sleepLeft.Margin = new Thickness(0, 0, 6, 1);
         sourceButton = new IconButton(Ui.Speaker, 34, 15, false);
         sourceName = Ui.Label("", 12, Gold, FontWeights.SemiBold, Ui.Text);
         sourceName.VerticalAlignment = VerticalAlignment.Center;
@@ -1121,6 +1138,10 @@ sealed class PlayerWindow : Window
         sourceName.Margin = new Thickness(0, 0, 8, 1);
         volButton = new IconButton(Ui.Volume, 34, 15, false);
         loud = new SeekBar { Width = 104, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) };
+        Ui.Tip(lyricsButton, "Текст песни");
+        Ui.Tip(sleepButton, "Таймер сна");
+        lyricsButton.Click += ToggleLyrics;
+        sleepButton.Click += () => ShowMenu(SleepPage(), sleepButton, PlacementMode.Top);
         Ui.Tip(paneButton, "Сейчас играет");
         Ui.Tip(queueButton, "Очередь");
         Ui.Tip(sourceButton, "Где играет: что показывать и чем управлять");
@@ -1129,8 +1150,11 @@ sealed class PlayerWindow : Window
         queueButton.Click += () => Go(view == "queue" ? lastView : "queue");
         sourceButton.Click += () => ShowMenu(SourcePage(null), sourceButton, PlacementMode.Top);
         volButton.Click += Mute;
+        right.Children.Add(lyricsButton);
         right.Children.Add(paneButton);
         right.Children.Add(queueButton);
+        right.Children.Add(sleepButton);
+        right.Children.Add(sleepLeft);
         right.Children.Add(sourceButton);
         right.Children.Add(sourceName);
         right.Children.Add(volButton);
@@ -1184,16 +1208,17 @@ sealed class PlayerWindow : Window
     void Go(string key)
     {
         if (view == "login" && key != "login" && !Station.LoggedIn) Station.CancelLogin();
-        if (view != "queue" && view != "login" && view != key) lastView = view;
+        if (view != "queue" && view != "login" && view != "search" && view != key) lastView = view;
         view = key;
         ticket++;
-        if (key != "login") Library.Section = key;
+        if (key != "login" && key != "search") Library.Section = key;
         listLoading = listFailed = false;
-        if (search.Text.Length > 0) search.Text = "";
+        if (key != "search" && search.Text.Length > 0) { searchWait.Stop(); quietSearch = true; search.Text = ""; quietSearch = false; }
         LoadView();
         BuildSide();
         ScrollTop();
         PaintModes();
+        Trail(key);
     }
 
     LocalList FindList(string name)
@@ -1248,6 +1273,7 @@ sealed class PlayerWindow : Window
             Custom(LoginPage());
             AskLogin();
         }
+        else if (view == "search") SearchView();
         else if (view.StartsWith("ym:") && Station.LoggedIn) LoadYm(view.Substring(3));
         else { view = "all"; LoadView(); return; }
         FillActions();
@@ -1262,6 +1288,7 @@ sealed class PlayerWindow : Window
         Squeeze();
         info.Text = "";
         headGlyph.Text = glyph;
+        headArt.Visibility = view == "search" ? Visibility.Collapsed : Visibility.Visible;
         headArt.Background = new LinearGradientBrush(from, to, new Point(0, 0), new Point(1, 1));
         HeadTint(Ui.Deep(from, 0.62));
         HeadCover("");
@@ -1302,14 +1329,12 @@ sealed class PlayerWindow : Window
         pageStack.Children.Clear();
         if (headItem.Content != head) headItem.Content = head;
         list.Visibility = Visibility.Visible;
-        searchBox.Visibility = Visibility.Visible;
     }
 
     // раздел без списка треков: папки, «Моя волна», вход
     void Custom(UIElement content)
     {
         list.Visibility = Visibility.Collapsed;
-        searchBox.Visibility = Visibility.Hidden;
         headItem.Content = null;
         pageStack.Children.Clear();
         pageStack.Children.Add(head);
@@ -1381,6 +1406,10 @@ sealed class PlayerWindow : Window
             }
         }
         topPlay.Visibility = headPlay != null ? Visibility.Visible : Visibility.Collapsed;
+        /* кнопок нет (поиск) — ряд не занимает места, остаётся только отступ до списка */
+        bool none = actions.Children.Count == 0;
+        actions.MinHeight = none ? 0 : 56;
+        actions.Margin = none ? new Thickness(24, 0, 24, 26) : new Thickness(24, 26, 24, 22);
     }
 
     RoundPlay BigPlay(Action act)
@@ -1569,13 +1598,11 @@ sealed class PlayerWindow : Window
     void Rows()
     {
         if (list.Visibility != Visibility.Visible) return;
-        string q = search.Text.Trim();
         rows = new List<SongRow>();
         double total = 0;
         for (int i = 0; i < songs.Count; i++)
         {
             Song s = songs[i];
-            if (q.Length > 0 && !Has(s.Title, q) && !Has(s.Artist, q) && !Has(s.Album, q)) continue;
             total += s.Duration;
             rows.Add(new SongRow
             {
@@ -1590,7 +1617,7 @@ sealed class PlayerWindow : Window
         list.ItemsSource = items;
         info.Text = rows.Count > 0 ? Count(rows.Count) + (total >= 60 ? ", " + Long(total) : "") : "";
         Mark();
-        Empty(rows.Count > 0 ? null : q.Length > 0 ? "Ничего не нашлось по «" + q + "»"
+        Empty(rows.Count > 0 ? null : view == "search" ? (listLoading ? "Ищу в Яндекс Музыке…" : "Ничего не нашлось по «" + query + "»")
             : view == "all" ? (Library.Scanning ? "Читаю вашу музыку…" : "Здесь пока пусто. Добавьте папку с музыкой или перетащите её в это окно.")
             : view == "queue" ? "Очередь пуста. Нажмите на трек правой кнопкой → «Добавить в очередь»."
             : view.StartsWith("pl:") ? "В плейлисте пока нет треков. Нажмите на трек правой кнопкой → «Добавить в плейлист»."
@@ -1673,6 +1700,7 @@ sealed class PlayerWindow : Window
             playable = library;
         }
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
+        Engine.Context = view == "all" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, mixed ? random.Next(playable.Count) : 0);
     }
 
@@ -1695,6 +1723,7 @@ sealed class PlayerWindow : Window
         if (!s.Local) { PlayYm(s); return; }
         if (!s.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(s.Location), false); return; }
         List<Song> playable = Playable();
+        Engine.Context = view == "all" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, Math.Max(0, playable.IndexOf(s)));
     }
 
@@ -1714,7 +1743,7 @@ sealed class PlayerWindow : Window
         {
             List<Song> dropped = new List<Song>();
             foreach (string f in files) dropped.Add(Library.FromFile(f));
-            Dispatcher.BeginInvoke(new Action(() => Engine.Play(dropped, 0)));
+            Dispatcher.BeginInvoke(new Action(() => { Engine.Context = ""; Engine.Play(dropped, 0); }));
         });
     }
 
@@ -2142,6 +2171,11 @@ sealed class PlayerWindow : Window
             WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen
         };
         if (IsVisible) d.Owner = this;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(d, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0, 0, 0, 1), UseAeroCaptionButtons = false
+        });
+        d.MouseLeftButtonDown += (s, e) => { try { d.DragMove(); } catch { } };
         d.Resources.Add(typeof(TextBox), Xaml<Style>(BoxStyle));
         d.SourceInitialized += (s, e) => Chrome(d, 0x1F1F1F);
         return d;
@@ -2326,6 +2360,8 @@ sealed class PlayerWindow : Window
         ShowRate(s);
         ShowBar(s);
         if (pane.Visibility == Visibility.Visible) ShowPaneState(s, st);
+        if (LyricsOn) ShowLyrics(s);
+        CheckSleep(s);
         ShowFoot(st);
         PaintModes();
         Mark();
@@ -2347,7 +2383,7 @@ sealed class PlayerWindow : Window
         volButton.Glyph = track && volume == 0 ? Ui.Mute : Ui.Volume;
         bool own = !track || s.Source == Engine.Id;
         sourceName.Text = own ? "" : s.Source.Length == 0 ? "Станция" : Players.Title(s.Source);
-        sourceName.Visibility = own ? Visibility.Collapsed : Visibility.Visible;
+        sourceName.Visibility = own || narrowBar ? Visibility.Collapsed : Visibility.Visible;
         sourceButton.GlyphBrush = own ? Ui.Dim : Gold;
         string cover = track ? s.Cover : "";
         if (cover == barCover) return;
@@ -2367,6 +2403,7 @@ sealed class PlayerWindow : Window
         Color accent = img != null ? Ui.AccentOf(img) : Colors.White;
         seek.Accent = accent;
         PaneTint(img != null ? Ui.Deep(accent, 0.45) : Color.FromRgb(0x2E, 0x2E, 0x36));
+        lyricsTint.Color = img != null ? Ui.Deep(accent, 0.4) : Color.FromRgb(0x2A, 0x2A, 0x33);
     }
 
     void PaneTint(Color c)
@@ -2514,8 +2551,10 @@ sealed class PlayerWindow : Window
     void Keys(object sender, KeyEventArgs e)
     {
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        if (ctrl && e.Key == Key.F) { if (searchBox.Visibility == Visibility.Visible) { search.Focus(); search.SelectAll(); } }
-        else if (e.Key == Key.Escape && typing) { search.Text = ""; list.Focus(); }
+        if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
+        else if (e.Key == Key.Escape && typing) { ClearSearch(); list.Focus(); }
+        else if (e.Key == Key.System && e.SystemKey == Key.Left) Travel(-1);
+        else if (e.Key == Key.System && e.SystemKey == Key.Right) Travel(1);
         else if (!typing && e.Key == Key.Space) PlayPause();
         else if (ctrl && !typing && e.Key == Key.Right) { if (now.HasTrack) Send("next", 0); }
         else if (ctrl && !typing && e.Key == Key.Left) { if (now.HasTrack) Send("prev", 0); }
@@ -2585,13 +2624,13 @@ sealed class PlayerWindow : Window
         Dispatcher.PushFrame(frame);
     }
 
-    // раздел[+playing|+station][+nopane][+menu:source|settings|track][+w1280][+h800]
+    // раздел или search:запрос [+playing|+station][+nopane][+lyrics][+menu:source|settings|track|sleep][+w1280][+h800]
     public void Render(string spec, string file)
     {
         instant = true;
         string[] parts = spec.Split('+');
         int width = 1280, height = 800, n;
-        bool sample = false, speaker = false;
+        bool sample = false, speaker = false, words = false;
         string menuKind = null;
         for (int i = 1; i < parts.Length; i++)
         {
@@ -2599,17 +2638,27 @@ sealed class PlayerWindow : Window
             if (p == "playing") sample = true;
             else if (p == "station") { sample = true; speaker = true; }
             else if (p == "nopane") ShowPane(false);
+            else if (p == "lyrics") words = true;
             else if (p.StartsWith("menu:")) menuKind = p.Substring(5);
             else if (p.StartsWith("w") && int.TryParse(p.Substring(1), out n)) width = n;
             else if (p.StartsWith("h") && int.TryParse(p.Substring(1), out n)) height = n;
         }
         if (sample) { Snapshot fake = Sample(speaker); snapper = () => fake; }
+        if (parts[0].StartsWith("search:"))
+        {
+            query = parts[0].Substring(7);
+            quietSearch = true;
+            search.Text = query;
+            quietSearch = false;
+            parts[0] = "search";
+        }
         Go(parts[0]);
+        if (words) PaneTab("lyrics");
         for (int i = 0; i < 150 && (Library.Scanning || ymLoading || listLoading); i++) Wait(100);
         Refresh();
         if (menuKind != null)
         {
-            StackPanel items = menuKind == "source" ? SourcePage(null) : menuKind == "track" ? TrackItems() : SettingsPage();
+            StackPanel items = menuKind == "source" ? SourcePage(null) : menuKind == "track" ? TrackItems() : menuKind == "sleep" ? SleepPage() : SettingsPage();
             Border box = MenuBox(items);
             Border back = new Border { Background = PanelBack, Child = box };
             back.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -2627,7 +2676,7 @@ sealed class PlayerWindow : Window
         stage.Measure(new Size(width, height));
         stage.Arrange(new Rect(0, 0, width, height));
         stage.UpdateLayout();
-        for (int i = 0; i < 4; i++) { Wait(500); Refresh(); stage.UpdateLayout(); }
+        for (int i = 0; i < (words ? 12 : 4); i++) { Wait(500); Refresh(); stage.UpdateLayout(); }
         Save(stage, width, height, 1, file);
     }
 

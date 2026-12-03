@@ -28,6 +28,9 @@ static class Engine
     static RandomAccessStreamReference artRef;
     static readonly Random random = new Random();
 
+    public static string Context = "";       // откуда играем: раздел плеера ("all", "pl:…") — чтобы продолжить после перезапуска
+    static double startAt;                    // открыть трек с этого места
+
     public static event Action Changed;
     public static event Action<string> Problem;
 
@@ -66,7 +69,7 @@ static class Engine
             player = new MediaPlayer();
             player.CommandManager.IsEnabled = false;   // карточкой в Windows управляем сами
             player.Volume = Library.Volume;
-            player.MediaOpened += (s, e) => ui.BeginInvoke(new Action(() => { failures = 0; Timeline(-1); }));
+            player.MediaOpened += (s, e) => ui.BeginInvoke(new Action(() => { failures = 0; Opened(); Timeline(-1); }));
             player.MediaEnded += (s, e) => ui.BeginInvoke(new Action(Ended));
             player.MediaFailed += (s, e) => { string why = e.Error + " " + e.ErrorMessage; ui.BeginInvoke(new Action(() => Failed(why))); };
             player.SystemMediaTransportControls.ButtonPressed += (s, e) =>
@@ -115,19 +118,69 @@ static class Engine
         at = 0;
     }
 
-    static void Start(Song s)
+    static void Start(Song s) { Start(s, true); }
+
+    static void Start(Song s, bool play)
     {
-        current = s; wants = true; art = null; artKey = ""; artRef = null;
+        current = s; wants = play; art = null; artKey = ""; artRef = null;
+        if (play) startAt = 0;
         try
         {
             Player.Source = MediaSource.CreateFromUri(new Uri(s.Location));
-            Player.Play();
+            if (play) Player.Play();
         }
         catch (Exception e) { Failed(e.Message); return; }
         Publish();
         LoadArt(s);
-        Sources.Follow(Id);
+        if (play) Sources.Follow(Id);
         Raise();
+    }
+
+    static void Opened()
+    {
+        if (startAt <= 0 || player == null) return;
+        try { player.PlaybackSession.Position = TimeSpan.FromSeconds(startAt); } catch { }
+        startAt = 0;
+        Timeline(-1);
+    }
+
+    // после перезапуска: тот же трек и то же место, на паузе — нажать «играть», и музыка продолжится
+    public static void Restore(IList<Song> songs, int index, double position, string from)
+    {
+        if (songs == null || index < 0 || index >= songs.Count) return;
+        context.Clear();
+        context.AddRange(songs);
+        BuildOrder(index);
+        failures = 0;
+        Context = from;
+        startAt = Math.Max(0, position);
+        Start(context[index], false);
+    }
+
+    // запомнить, где остановились: трек, место и раздел
+    public static void Remember()
+    {
+        Library.ResumeFile = current != null ? current.Location : "";
+        Library.ResumeAt = current != null && player != null ? Math.Round(player.PlaybackSession.Position.TotalSeconds, 1) : 0;
+        Library.ResumeContext = current != null ? Context : "";
+    }
+
+    // таймер сна: за четыре секунды тихо убавляем звук и ставим на паузу; громкость в настройках не меняется
+    public static void FadeOut()
+    {
+        if (player == null || !Playing) return;
+        DispatcherTimer t = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromMilliseconds(100) };
+        int step = 0;
+        t.Tick += (s, e) =>
+        {
+            step++;
+            player.Volume = Library.Volume * Math.Max(0, 1 - step / 40.0);
+            if (step < 40 && wants) return;
+            t.Stop();
+            if (wants) Toggle();
+            player.Volume = Library.Volume;
+        };
+        t.Start();
     }
 
     public static void Toggle()

@@ -81,6 +81,8 @@ static class Library
     public static string Source = "";         // что показывать внизу окна: "" — само, "station", "resonance" или приложение
     public static bool NowPane = true;        // панель «Сейчас играет» справа
     public static bool AutoUpdate = true;     // у плеера свой переключатель, у виджета — свой
+    public static string ResumeFile = "", ResumeContext = "";   // где остановились — продолжить после перезапуска
+    public static double ResumeAt;
     public static double Width = 1280, Height = 800;
 
     public static event Action Changed;       // из любого потока
@@ -113,6 +115,14 @@ static class Library
             if (d.TryGetValue("source", out v)) Source = v as string ?? "";
             if (d.TryGetValue("nowPane", out v)) NowPane = !(v is bool) || (bool)v;
             if (d.TryGetValue("autoUpdate", out v)) AutoUpdate = !(v is bool) || (bool)v;
+            if (d.TryGetValue("resume", out v) && v is Dictionary<string, object>)
+            {
+                Dictionary<string, object> r = (Dictionary<string, object>)v;
+                object x;
+                if (r.TryGetValue("file", out x)) ResumeFile = x as string ?? "";
+                if (r.TryGetValue("context", out x)) ResumeContext = x as string ?? "";
+                if (r.TryGetValue("at", out x)) ResumeAt = Convert.ToDouble(x, CultureInfo.InvariantCulture);
+            }
             if (d.TryGetValue("width", out v)) Width = Convert.ToDouble(v, CultureInfo.InvariantCulture);
             if (d.TryGetValue("height", out v)) Height = Convert.ToDouble(v, CultureInfo.InvariantCulture);
             if (d.TryGetValue("playlists", out v))
@@ -141,6 +151,9 @@ static class Library
         d["folders"] = Folders.ToArray();
         d["volume"] = Math.Round(Volume, 2); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
         d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate;
+        Dictionary<string, object> resume = new Dictionary<string, object>();
+        resume["file"] = ResumeFile; resume["context"] = ResumeContext; resume["at"] = Math.Round(ResumeAt, 1);
+        d["resume"] = resume;
         d["width"] = Math.Round(Width); d["height"] = Math.Round(Height);
         List<object> lists = new List<object>();
         foreach (LocalList l in Lists)

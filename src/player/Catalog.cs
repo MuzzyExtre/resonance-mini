@@ -67,6 +67,16 @@ static partial class Station
         return res;
     }
 
+    // поиск по всей Яндекс Музыке: первые полсотни треков
+    public static List<Song> YmSearch(string text)
+    {
+        Dictionary<string, object> r = Api(MusicApi + "/search?type=track&page=0&text=" + Uri.EscapeDataString(text ?? ""));
+        IList results = Get(Obj(Get(Obj(Get(r, "result")), "tracks")), "results") as IList;
+        List<Song> res = new List<Song>();
+        if (results != null) foreach (object o in results) { Dictionary<string, object> t = Obj(o); if (t != null) res.Add(YmSong(t)); }
+        return res;
+    }
+
     static Song YmSong(Dictionary<string, object> t)
     {
         Song s = new Song { Id = Str(t, "id"), Title = Str(t, "title"), Duration = Num(t, "durationMs") / 1000, CoverUri = Str(t, "coverUri") };

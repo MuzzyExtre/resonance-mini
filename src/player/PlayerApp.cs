@@ -52,6 +52,7 @@ static class PlayerApp
             Library.Load();
             Engine.Init(app.Dispatcher);
             PlayerWindow w = new PlayerWindow();
+            w.Resume();   // где остановились в прошлый раз — на паузе
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
             try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); }
@@ -72,7 +73,11 @@ static class PlayerApp
                 tray.ShowBalloonTip(3000, "Resonance Плеер", "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
             };
             w.Quit = () => app.Shutdown();
-            app.Exit += (s, e) => { Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+            app.Exit += (s, e) => { Engine.Remember(); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+            /* место в треке запоминаем и по ходу — на случай, если компьютер выключат, не закрыв плеер */
+            DispatcherTimer keep = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            keep.Tick += (s, e) => { if (Engine.Current != null) { Engine.Remember(); Library.Save(); } };
+            keep.Start();
 
             Thread waiter = new Thread(() =>
             {
