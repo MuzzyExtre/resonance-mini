@@ -559,6 +559,26 @@ static class Station
         catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
     }
 
+    // «Моя волна» или «Мне нравится» на колонке. null — команда отправлена, иначе — что пошло не так
+    public static string PlayQuick(string what)
+    {
+        lock (sync) if (phase != "connected") return "Колонка не подключена";
+        try
+        {
+            Dictionary<string, object> p = new Dictionary<string, object>();
+            if (what == Quick.Wave)
+            {
+                /* волну колонка включает как по голосовой просьбе */
+                p["command"] = "sendText"; p["text"] = "Включи мою волну";
+            }
+            else { p["command"] = "playMusic"; p["type"] = "playlist"; p["id"] = Quick.LikedId(Uid()); }
+            if (!Send(p)) return "Колонка не ответила";
+            Report("на колонку: " + Quick.Name(what));
+            return null;
+        }
+        catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
+    }
+
     public static Snapshot Snap()
     {
         Snapshot s = new Snapshot();

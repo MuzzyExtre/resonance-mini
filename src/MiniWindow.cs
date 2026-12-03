@@ -1587,7 +1587,7 @@ sealed partial class MiniWindow : Window
         bool linked = Sources.Linked(station);
         if (page.Length > 0)
         {
-            string name = page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки";
+            string name = page == Quick.Wave || page == Quick.Liked ? Quick.Name(page) : page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки";
             items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, "")));
             items.Children.Add(Rule());
         }
@@ -1615,6 +1615,7 @@ sealed partial class MiniWindow : Window
             }
         }
         else if (page == "source") AddSources(items, linked);
+        else if (page == Quick.Wave || page == Quick.Liked) AddWhere(items, page, station);
         else if (page == "settings")
         {
             items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = taskbar || !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
@@ -1637,6 +1638,7 @@ sealed partial class MiniWindow : Window
             string choice = Sources.Choice;
             if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
             string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
+            AddQuick(items, box, station);
             items.Children.Add(NavItem("Вид", view, () => Fill(box, "view")));
             items.Children.Add(NavItem("Оформление", "", () => Fill(box, "look")));
             items.Children.Add(NavItem("Источник", source, () => Fill(box, "source")));
