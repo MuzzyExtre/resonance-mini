@@ -1,7 +1,7 @@
 // Вид «Панель задач»: узкая прозрачная полоса прямо на панели задач — обложка, название и кнопки.
 // Своих кнопок внутрь панели Windows 11 программам добавлять не даёт, поэтому это отдельное окно, которое
-// стоит на панели слева от значков у часов и держится поверх неё. По горизонтали его можно передвинуть
-// мышью; на весь экран (игра, видео) — прячется.
+// стоит на панели слева от значков у часов и держится поверх неё. Мышью его можно передвинуть вдоль панели
+// и на панель другого экрана; на весь экран (игра, видео) — прячется.
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -177,47 +177,93 @@ sealed partial class MiniWindow
     }
 
     // ---------- место на панели задач ----------
-    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
+    /* всё — в пикселях экрана: у мониторов бывает разный масштаб, и точки WPF между ними не сравнить */
+    [StructLayout(LayoutKind.Sequential)] public struct Area
+    {
+        public int Left, Top, Right, Bottom;
+        public bool Holds(int x, int y) { return x >= Left && x < Right && y >= Top && y < Bottom; }
+    }
     [StructLayout(LayoutKind.Sequential)] struct Screenful { public int Size; public Area Monitor, Work; public int Flags; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    delegate bool EachWindow(IntPtr h, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr arg);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Area r);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref Screenful info);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
 
-    // панель задач и левый край значков у часов — в точках WPF
-    bool FindTaskbar(out Rect panel, out double trayLeft)
+    // панель задач одного экрана
+    public sealed class TaskPanel
     {
-        panel = Rect.Empty; trayLeft = 0;
-        PresentationSource src = PresentationSource.FromVisual(this);
-        IntPtr shell = FindWindow("Shell_TrayWnd", null);
-        Area r, t;
-        if (src == null || shell == IntPtr.Zero || !GetWindowRect(shell, out r)) return false;
-        Matrix m = src.CompositionTarget.TransformFromDevice;
-        panel = new Rect(m.Transform(new Point(r.Left, r.Top)), m.Transform(new Point(r.Right, r.Bottom)));
-        if (panel.Width < panel.Height) return false;   // вертикальная панель задач — не поддерживается
-        IntPtr tray = FindWindowEx(shell, IntPtr.Zero, "TrayNotifyWnd", null);
-        trayLeft = tray != IntPtr.Zero && GetWindowRect(tray, out t) && t.Left > r.Left + (r.Right - r.Left) / 3
-            ? m.Transform(new Point(t.Left, t.Top)).X : panel.Right - 260;
-        return true;
+        public string Id = "";         // по месту экрана: переживает перезапуск
+        public Area Rect, Monitor;
+        public int Anchor;             // правее полоса не заходит: там значки и часы
+        public double Scale = 1;
+        public bool Primary;
     }
 
-    // на мониторе с панелью задач кто-то развернулся на весь экран
-    static bool FullScreen()
+    public static Func<System.Collections.Generic.List<TaskPanel>> Panels = FindPanels;   // подменяется в проверках
+
+    string barScreen = "";         // "" — основной экран
+    public string BarScreen { get { return barScreen; } set { barScreen = value ?? ""; } }
+
+    static string ClassOf(IntPtr h)
     {
-        IntPtr front = GetForegroundWindow(), shell = FindWindow("Shell_TrayWnd", null);
-        if (front == IntPtr.Zero || shell == IntPtr.Zero) return false;
         StringBuilder cls = new StringBuilder(64);
-        GetClassName(front, cls, 64);
-        string c = cls.ToString();
-        if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c.StartsWith("Windows.UI.Core")) return false;
+        GetClassName(h, cls, 64);
+        return cls.ToString();
+    }
+
+    // основная панель задач и панели остальных экранов (горизонтальные); основная — первой
+    static System.Collections.Generic.List<TaskPanel> FindPanels()
+    {
+        System.Collections.Generic.List<TaskPanel> list = new System.Collections.Generic.List<TaskPanel>();
+        EnumWindows((h, arg) =>
+        {
+            string c = ClassOf(h);
+            bool primary = c == "Shell_TrayWnd";
+            if (!primary && c != "Shell_SecondaryTrayWnd") return true;
+            TaskPanel p = new TaskPanel { Primary = primary };
+            IntPtr monitor = MonitorFromWindow(h, 2);
+            Screenful s = new Screenful(); s.Size = Marshal.SizeOf(s);
+            if (!GetWindowRect(h, out p.Rect) || !GetMonitorInfo(monitor, ref s)) return true;
+            if (p.Rect.Right - p.Rect.Left < p.Rect.Bottom - p.Rect.Top) return true;   // вертикальная — не поддерживается
+            p.Monitor = s.Monitor;
+            try { uint x, y; if (GetDpiForMonitor(monitor, 0, out x, out y) == 0 && x > 0) p.Scale = x / 96.0; } catch { }
+            p.Id = s.Monitor.Left + "," + s.Monitor.Top;
+            Area t;
+            IntPtr tray = FindWindowEx(h, IntPtr.Zero, "TrayNotifyWnd", null);
+            bool known = tray != IntPtr.Zero && GetWindowRect(tray, out t) && t.Left > p.Rect.Left + (p.Rect.Right - p.Rect.Left) / 3;
+            /* на дополнительных экранах значков нет, только часы — оставляем под них место */
+            p.Anchor = known ? TrayLeft(tray) : p.Rect.Right - (int)((primary ? 260 : 130) * p.Scale);
+            if (primary) list.Insert(0, p); else list.Add(p);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    static int TrayLeft(IntPtr tray) { Area t; GetWindowRect(tray, out t); return t.Left; }
+
+    // панель выбранного экрана; его отключили — основная
+    TaskPanel Chosen(System.Collections.Generic.List<TaskPanel> panels)
+    {
+        foreach (TaskPanel p in panels) if (p.Id == barScreen) return p;
+        return panels.Count > 0 ? panels[0] : null;
+    }
+
+    // на этом экране кто-то развернулся на весь экран
+    static bool FullScreen(Area monitor)
+    {
+        IntPtr front = GetForegroundWindow();
+        if (front == IntPtr.Zero) return false;
+        string c = ClassOf(front);
+        if (c == "Progman" || c == "WorkerW" || c.StartsWith("Shell_") || c.StartsWith("Windows.UI.Core")) return false;
         Area w;
-        Screenful s = new Screenful(); s.Size = Marshal.SizeOf(s);
-        IntPtr monitor = MonitorFromWindow(shell, 2);
-        if (MonitorFromWindow(front, 2) != monitor || !GetWindowRect(front, out w) || !GetMonitorInfo(monitor, ref s)) return false;
-        return w.Left <= s.Monitor.Left && w.Top <= s.Monitor.Top && w.Right >= s.Monitor.Right && w.Bottom >= s.Monitor.Bottom;
+        if (!GetWindowRect(front, out w)) return false;
+        return w.Left <= monitor.Left && w.Top <= monitor.Top && w.Right >= monitor.Right && w.Bottom >= monitor.Bottom;
     }
 
     static bool LightTaskbar()
@@ -246,28 +292,69 @@ sealed partial class MiniWindow
     /* следим за панелью задач: сменили разрешение, тему, значков у часов стало больше, кто-то на весь экран */
     void PlaceBar()
     {
-        if (!taskbar || !barDocked || Mouse.LeftButton == MouseButtonState.Pressed) return;
-        Rect panel; double trayLeft;
-        if (!FindTaskbar(out panel, out trayLeft)) return;
-        bool away = FullScreen() && !(menu != null && menu.IsOpen);
+        if (!taskbar || !barDocked || hwnd == IntPtr.Zero || Mouse.LeftButton == MouseButtonState.Pressed) return;
+        TaskPanel p = Chosen(Panels());
+        if (p == null) return;
+        bool away = FullScreen(p.Monitor) && !(menu != null && menu.IsOpen);
         Opacity = away ? 0 : 1; IsHitTestVisible = !away;
         barLight = LightTaskbar();
-        double h = Math.Max(32, Math.Min(64, panel.Height));
+        double s = p.Scale, h = Math.Max(32, Math.Min(64, (p.Rect.Bottom - p.Rect.Top) / s));
         if (Math.Abs(h - barH) > 0.5) { barH = h; ShowState(last); }
         bool linking = login.Visibility == Visibility.Visible;
-        double x = Clamp(trayLeft - BarW - 4 - barOffset, panel.Left, Math.Max(panel.Left, trayLeft - BarW));
-        double y = linking ? panel.Top - ActualHeight - 4 : panel.Top + (panel.Height - barH) / 2;
-        if (Math.Abs(Left - x) > 0.5) Left = x;
-        if (Math.Abs(Top - y) > 0.5) Top = y;
+        int width = (int)Math.Round((linking ? CardW * scale : BarW) * s);
+        int x = (int)Math.Round(Clamp(p.Anchor - width - (4 + barOffset) * s, p.Rect.Left, Math.Max(p.Rect.Left, p.Anchor - width)));
+        int y = linking ? p.Rect.Top - (int)Math.Round((ActualHeight + 4) * s) : p.Rect.Top + (int)Math.Round((p.Rect.Bottom - p.Rect.Top - barH * s) / 2);
+        Area now;
+        if (GetWindowRect(hwnd, out now) && (now.Left != x || now.Top != y))
+            SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);   // только переместить
     }
 
-    // перетаскивание — только вдоль панели; новое место запоминается
+    // перетаскивание: вдоль панели или на панель другого экрана; место запоминается
     void DragBar()
     {
-        double before = Left;
+        Area before, after;
+        GetWindowRect(hwnd, out before);
         try { DragMove(); } catch { }
-        Rect panel; double trayLeft;
-        if (Math.Abs(Left - before) > 1 && FindTaskbar(out panel, out trayLeft)) barOffset = Math.Max(0, trayLeft - 4 - BarW - Left);
+        if (GetWindowRect(hwnd, out after) && (Math.Abs(after.Left - before.Left) > 1 || Math.Abs(after.Top - before.Top) > 1))
+            DropBar(after);
         PlaceBar();
+    }
+
+    // куда отпустили: берём панель того экрана, где оказалась середина полосы
+    public void DropBar(Area window)
+    {
+        System.Collections.Generic.List<TaskPanel> panels = Panels();
+        int cx = (window.Left + window.Right) / 2, cy = (window.Top + window.Bottom) / 2;
+        TaskPanel target = null;
+        foreach (TaskPanel p in panels) if (p.Monitor.Holds(cx, cy)) target = p;
+        if (target == null) { Toast("Там нет панели задач", false); return; }
+        barScreen = target.Primary ? "" : target.Id;
+        int width = (int)Math.Round(BarW * target.Scale);
+        /* ширина окна на экране с другим масштабом уже другая — считаем от левого края */
+        barOffset = Math.Max(0, (target.Anchor - width - window.Left) / target.Scale - 4);
+    }
+
+    // выбор экрана из меню — полоса встаёт у часов
+    void MoveBar(TaskPanel p)
+    {
+        barScreen = p.Primary ? "" : p.Id;
+        barOffset = 0;
+        PlaceBar();
+        if (Moved != null) Moved();
+    }
+
+    void AddScreens(StackPanel items)
+    {
+        System.Collections.Generic.List<TaskPanel> panels = Panels();
+        items.Children.Add(Rule());
+        if (panels.Count < 2) { items.Children.Add(Note("Для другого экрана включите в параметрах панели задач Windows показ на всех экранах")); return; }
+        TaskPanel chosen = Chosen(panels);
+        int n = 1;
+        foreach (TaskPanel p in panels)
+        {
+            TaskPanel panel = p;
+            string name = "Экран " + n++ + (p.Primary ? " (основной)" : "") + " — " + (p.Monitor.Right - p.Monitor.Left) + "×" + (p.Monitor.Bottom - p.Monitor.Top);
+            items.Children.Add(MenuItem(name, chosen != null && chosen.Id == p.Id, () => MoveBar(panel)));
+        }
     }
 }

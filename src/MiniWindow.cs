@@ -524,11 +524,13 @@ sealed partial class MiniWindow : Window
         MouseLeave += (s, e) => { hovered = false; ApplyFade(true); };
         SizeChanged += (s, e) => KeepCorner();
         /* место из настроек — это место обложки: ставим оверлей, когда окно уже на экране */
-        Loaded += (s, e) =>
+        /* Loaded приходит ещё до того, как программа поставила окно на сохранённое место, — встраиваемся
+           чуть позже, иначе запомнится временное место за экраном */
+        Loaded += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
         {
             if (Folding && !docked) Dock(new Point(Left, Top));
             if (taskbar && !barDocked) { floating = new Point(Left, Top); DockBar(); }
-        };
+        }), DispatcherPriority.Background);
         /* размер — за края и углы, пропорции сохраняются */
         card.PreviewMouseMove += (s, e) =>
         {
@@ -1534,6 +1536,7 @@ sealed partial class MiniWindow : Window
             items.Children.Add(MenuItem("Мини — обложка и кнопки", mini, () => { SetTaskbar(false, false); SetOverlay(false, false); SetMini(true, true); }));
             items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => { SetTaskbar(false, false); SetOverlay(true, true); }));
             items.Children.Add(MenuItem("Панель задач — кнопки на панели", taskbar, () => SetTaskbar(true, true)));
+            if (taskbar) AddScreens(items);
         }
         else if (page == "look")
         {

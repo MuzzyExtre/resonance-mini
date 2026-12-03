@@ -17,7 +17,7 @@ using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 /* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyVersion("1.9.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
@@ -25,6 +25,7 @@ sealed class Settings
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true, Mini, Overlay, Clear, Taskbar, AutoUpdate = true;
     public double BarOffset;                      // сдвиг полосы на панели задач
+    public string BarScreen = "";                 // на панели какого экрана; "" — основного
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -47,6 +48,7 @@ sealed class Settings
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
                 if (d.ContainsKey("taskbar")) s.Taskbar = d["taskbar"] is bool && (bool)d["taskbar"];
                 if (d.ContainsKey("barOffset")) s.BarOffset = Convert.ToDouble(d["barOffset"], CultureInfo.InvariantCulture);
+                if (d.ContainsKey("barScreen")) s.BarScreen = d["barScreen"] as string ?? "";
                 if (d.ContainsKey("clear")) s.Clear = d["clear"] is bool && (bool)d["clear"];
                 if (d.ContainsKey("autoUpdate")) s.AutoUpdate = !(d["autoUpdate"] is bool) || (bool)d["autoUpdate"];
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
@@ -72,6 +74,7 @@ sealed class Settings
         d["clear"] = Clear;
         d["taskbar"] = Taskbar;
         d["barOffset"] = Math.Round(BarOffset);
+        d["barScreen"] = BarScreen;
         d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
@@ -126,6 +129,7 @@ static class App
             w.SetClear(set.Clear, false);
             if (set.Overlay) w.SetOverlay(true, false);
             w.BarOffset = set.BarOffset;
+            w.BarScreen = set.BarScreen;
             if (set.Taskbar) w.SetTaskbar(true, false);
             Place(w, set);
 
@@ -145,8 +149,18 @@ static class App
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
             w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Save(); };
-            w.LocationChanged += (s, e) => { Point at = w.Home; set.X = at.X; set.Y = at.Y; };
-            w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.BarOffset = w.BarOffset; set.Save(); };   // место сохраняется сразу, а не только при выходе
+            /* место пишется на диск сразу после перемещения (через секунду покоя), а не только при выходе:
+               так оно не теряется ни при обновлении, ни при выключении компьютера */
+            System.Windows.Threading.DispatcherTimer keep = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            keep.Tick += (s, e) => { keep.Stop(); set.Save(); };
+            w.LocationChanged += (s, e) =>
+            {
+                Point at = w.Home;
+                if (at.X <= -9000 || double.IsNaN(at.X)) return;   // окно ещё не поставили на место
+                set.X = at.X; set.Y = at.Y;
+                keep.Stop(); keep.Start();
+            };
+            w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.BarOffset = w.BarOffset; set.BarScreen = w.BarScreen; set.Save(); };   // место сохраняется сразу, а не только при выходе
             w.GetAutoUpdate = () => set.AutoUpdate;
             w.SetAutoUpdate = on => { set.AutoUpdate = on; set.Save(); };
             w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
@@ -258,6 +272,14 @@ static class App
         }
     }
 
+    /* хотя бы краешек виджета на экране — оставляем как было: его могли нарочно прижать к самому краю */
+    static bool OnScreen(Settings s, Rect screens, double width)
+    {
+        if (double.IsNaN(s.X) || double.IsNaN(s.Y)) return false;
+        Rect seen = Rect.Intersect(screens, new Rect(s.X, s.Y, width, 68));   // у оверлея на экране видна только обложка
+        return !seen.IsEmpty && seen.Width >= 20 && seen.Height >= 20;
+    }
+
     // окно на прежнем месте, если оно ещё на экране; иначе — справа внизу над панелью задач
     static void Place(MiniWindow w, Settings s)
     {
@@ -269,7 +291,7 @@ static class App
                 SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
             w.UpdateLayout();
             double width = w.ActualWidth > 0 ? w.ActualWidth : 428, height = w.ActualHeight > 0 ? w.ActualHeight : 128;
-            if (!double.IsNaN(s.X) && all.Contains(new Point(s.X + 40, s.Y + 40))) { w.Left = s.X; w.Top = s.Y; }
+            if (OnScreen(s, all, w.Overlay ? 68 : width)) { w.Left = s.X; w.Top = s.Y; }
             else { w.Left = area.Right - width - 4; w.Top = area.Bottom - height - 4; }
         };
     }
