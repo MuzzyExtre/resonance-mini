@@ -17,13 +17,13 @@ using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 /* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.7.2.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
 {
     public double X = double.NaN, Y = double.NaN;
-    public bool Top = true, Mini, Overlay, AutoUpdate = true;
+    public bool Top = true, Mini, Overlay, Clear, AutoUpdate = true;
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -44,6 +44,7 @@ sealed class Settings
                     s.Y = Convert.ToDouble(d["y"], CultureInfo.InvariantCulture);
                 }
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
+                if (d.ContainsKey("clear")) s.Clear = d["clear"] is bool && (bool)d["clear"];
                 if (d.ContainsKey("autoUpdate")) s.AutoUpdate = !(d["autoUpdate"] is bool) || (bool)d["autoUpdate"];
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
                 if (d.ContainsKey("mini")) s.Mini = d["mini"] is bool && (bool)d["mini"];
@@ -65,6 +66,7 @@ sealed class Settings
         d["top"] = Top;
         d["mini"] = Mini;
         d["overlay"] = Overlay;
+        d["clear"] = Clear;
         d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
         d["scale"] = Math.Round(Scale, 2);
@@ -116,6 +118,7 @@ static class App
             MiniWindow w = new MiniWindow { Topmost = set.Top };
             w.SetLook(set.Scale, set.Fade, set.Glow, set.Radius);
             w.SetMini(set.Mini, false);
+            w.SetClear(set.Clear, false);
             if (set.Overlay) w.SetOverlay(true, false);
             Place(w, set);
 
@@ -134,7 +137,7 @@ static class App
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Save(); };
             w.LocationChanged += (s, e) => { Point at = w.Home; set.X = at.X; set.Y = at.Y; };
             w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.Save(); };   // место сохраняется сразу, а не только при выходе
             w.GetAutoUpdate = () => set.AutoUpdate;
@@ -355,6 +358,7 @@ static class App
         under.Show();
         MiniWindow w = new MiniWindow { Topmost = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = 70, Top = 80, ShowActivated = false };
         w.SetLook(1, 0, args.Length > 4 ? double.Parse(args[4], CultureInfo.InvariantCulture) : 70, args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 20);
+        if (args[2].Contains("+clear")) { w.SetClear(true, false); w.SetLook(1, args[2].Contains("+full") ? 1 : 0.7, 70, 20); }
         w.AttachGlass();
         w.Show();
         BitmapSource cover = args.Length > 5 ? Picture(args[5]) : picture;

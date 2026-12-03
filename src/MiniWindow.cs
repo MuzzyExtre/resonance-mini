@@ -196,7 +196,7 @@ sealed class SeekBar : Grid
 sealed class MiniWindow : Window
 {
     const double CardW = 408, MiniW = 272, Pad = 12, Art = 68, QrSize = 176;
-    const double MinScale = 0.6, MaxScale = 2, MaxFade = 0.8, Grip = 7;
+    const double MinScale = 0.6, MaxScale = 2, MaxFade = 1, Grip = 7;
 
     readonly Grid card, player, login;
     Grid art;
@@ -267,6 +267,8 @@ sealed class MiniWindow : Window
     public Action LookChanged;
     public double Scale { get { return scale; } }
     public double Fade { get { return fade; } }
+    bool clear;                    // прозрачное стекло вместо матового: без размытия, фон не уплотняется под мышью
+    public bool Clear { get { return clear; } }
     public double Glow { get { return glow; } }
     public double Corner { get { return radius; } }
     public Action Hidden, Quit, Moved;
@@ -293,7 +295,8 @@ sealed class MiniWindow : Window
         /* без тени и полей: окно — это сама карточка. Фон размывает Windows (Glass), поверх — затемнение
            для читаемости текста; его и убавляет «Прозрачность» */
         Grid root = new Grid { LayoutTransform = zoom };
-        card = new Grid { Width = CardW, ClipToBounds = true };
+        /* почти невидимый, но не нулевой фон: сквозь полностью прозрачные пиксели мышь уходит в окно под виджетом */
+        card = new Grid { Width = CardW, ClipToBounds = true, Background = Ui.Brush(1, 0, 0, 0) };
         /* вокруг обложки — она сама, размытая, и к краям растворяется в стекле; радиус задаётся в меню */
         glowLayer = new Canvas { IsHitTestVisible = false };
         glowA = GlowBox(); glowB = GlowBox();
@@ -726,7 +729,7 @@ sealed class MiniWindow : Window
         textBox.Opacity = words;
         textBox.RenderTransform = part && words < 1 ? new TranslateTransform((mirrored ? 10 : -10) * (1 - words), 0) : Transform.Identity;
         textBox.IsHitTestVisible = !part || open;
-        glowLayer.Opacity = t;
+        glowLayer.Opacity = t * GlowShare;
         moreLogin.IsHitTestVisible = !part || open;
         ApplyCorners();
     }
@@ -1208,7 +1211,7 @@ sealed class MiniWindow : Window
     // подложка — окно-владелец виджета: Windows всегда держит виджет над ней
     public void AttachGlass()
     {
-        under = new Backdrop { Topmost = Topmost };
+        under = new Backdrop { Topmost = Topmost, Clear = clear };
         under.Show();
         if (!under.Ok) { under.Close(); under = null; return; }
         Owner = under;
@@ -1283,6 +1286,25 @@ sealed class MiniWindow : Window
         catch { return SystemParameters.WorkArea; }
     }
 
+    // на прозрачном стекле свечение и рамка тают вместе с фоном — это тоже фон
+    double GlowShare { get { return clear ? 1 - fade : 1; } }
+
+    public void SetClear(bool on, bool save)
+    {
+        if (clear == on) return;
+        clear = on;
+        if (clear && save && fade < 0.05) fade = 0.6;   // включили — прозрачность должна быть видна сразу
+        /* без фона под буквами нужна тень, иначе на светлом окне они теряются */
+        /* два ореола друг в друге — вместе они держат белый текст читаемым даже на белом */
+        foreach (UIElement el in new UIElement[] { player, textBox, rail })
+            el.Effect = clear ? new DropShadowEffect { BlurRadius = 6, ShadowDepth = 0, Opacity = 1, Color = Colors.Black } : null;
+        if (under != null) under.Clear = clear;
+        else if (hwnd != IntPtr.Zero) { if (clear) Glass.Disable(hwnd); else Glass.Enable(hwnd); }
+        ApplyFade(false);
+        ApplyCorners();
+        if (save) Saved();
+    }
+
     void SetFade(double t, bool save)
     {
         fade = Clamp(t, 0, MaxFade);
@@ -1293,7 +1315,10 @@ sealed class MiniWindow : Window
     // прозрачность — это сколько затемнения поверх размытого фона; текст и кнопки всегда чёткие
     void ApplyFade(bool animate)
     {
-        double to = hovered ? 1 : 1 - fade;
+        /* матовое стекло под мышью снова плотное; прозрачное остаётся прозрачным — сквозь него и смотрят */
+        double to = hovered && !clear ? 1 : 1 - fade;
+        frame.Opacity = clear ? 1 - fade * 0.7 : 1;
+        glowLayer.Opacity = (Folding ? reveal : 1) * GlowShare;
         if (animate) tint.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(hovered ? 160 : 450)) { EasingFunction = new QuadraticEase() });
         else Ui.Show(tint, to);
     }
@@ -1483,6 +1508,8 @@ sealed class MiniWindow : Window
         }
         items.Children.Add(MenuItem("Мини-вид — только обложка и кнопки", mini, () => SetMini(!mini, true)));
         items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => SetOverlay(!overlay, true)));
+        items.Children.Add(MenuItem("Фон: матовое стекло", !clear, () => SetClear(false, true)));
+        items.Children.Add(MenuItem("Фон: прозрачное стекло", clear, () => SetClear(true, true)));
         items.Children.Add(FadeRow());
         items.Children.Add(GlowRow());
         if (under != null || hwnd == IntPtr.Zero) items.Children.Add(RadiusRow());   // без подложки углы всегда прямые; окна нет — снимок для проверки
@@ -1575,7 +1602,7 @@ sealed class MiniWindow : Window
         bar.Set(fade / MaxFade);
         bar.Moved += () => { SetFade(bar.Frac * MaxFade, false); val.Text = Ui.Percent(fade); };
         bar.Seek += f => { SetFade(f * MaxFade, true); val.Text = Ui.Percent(fade); };
-        TextBlock hint = Ui.Label("Под мышью фон снова плотный", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        TextBlock hint = Ui.Label(clear ? "Прозрачен только фон, кнопки и текст — нет" : "Под мышью фон снова плотный", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
         hint.Margin = new Thickness(0, 1, 0, 0);
         p.Children.Add(head); p.Children.Add(bar); p.Children.Add(hint);
         return p;

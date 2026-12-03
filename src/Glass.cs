@@ -30,11 +30,14 @@ static class Glass
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     // запасной вариант: Windows размывает весь прямоугольник окна (углы при этом прямые)
-    public static bool Enable(IntPtr hwnd)
+    public static bool Enable(IntPtr hwnd) { return Accent(hwnd, 3); }
+    public static void Disable(IntPtr hwnd) { Accent(hwnd, 0); }
+
+    static bool Accent(IntPtr hwnd, int state)
     {
         try
         {
-            AccentPolicy a = new AccentPolicy { State = 3 };
+            AccentPolicy a = new AccentPolicy { State = state };
             int size = Marshal.SizeOf(a);
             IntPtr p = Marshal.AllocHGlobal(size);
             try
@@ -63,6 +66,7 @@ sealed class Backdrop : Window
     WC.SpriteVisual visual;
     WC.CompositionRoundedRectangleGeometry shape;
     public bool Ok { get; private set; }
+    public bool Clear;   // прозрачное стекло: размытия нет, сквозь виджет видно всё как есть
 
     public Backdrop()
     {
@@ -115,6 +119,7 @@ sealed class Backdrop : Window
         if (Height != h) Height = h;
         PresentationSource src = PresentationSource.FromVisual(this);
         double kx = src != null ? src.CompositionTarget.TransformToDevice.M11 : 1, ky = src != null ? src.CompositionTarget.TransformToDevice.M22 : 1;
+        visual.IsVisible = !Clear;
         visual.Size = new System.Numerics.Vector2((float)(r.Width * kx), (float)(r.Height * ky));
         shape.Offset = new System.Numerics.Vector2((float)(show.X * kx), (float)(show.Y * ky));
         shape.Size = new System.Numerics.Vector2((float)(show.Width * kx), (float)(show.Height * ky));

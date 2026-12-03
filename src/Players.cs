@@ -227,6 +227,8 @@ static class Players
         if (a.Contains("chrome")) return "Google Chrome";
         if (a.Contains("firefox") || a == "308046b0af4a39cb") return "Firefox";
         if (a.Contains("opera")) return "Opera";
+        if (a.Contains("vivaldi")) return "Vivaldi";
+        if (a.Contains("brave")) return "Brave";
         if (a.Contains("zunemusic")) return "Медиаплеер Windows";
         if (a.Contains("applemusic")) return "Apple Music";
         if (a.Contains("aimp")) return "AIMP";
@@ -242,7 +244,8 @@ static class Players
     public static bool MayPlayYandexMusic(string app)
     {
         string t = Title(app);
-        return t.StartsWith("Яндекс") || t == "Google Chrome" || t == "Microsoft Edge" || t == "Firefox" || t == "Opera";
+        return t.StartsWith("Яндекс") || t == "Google Chrome" || t == "Microsoft Edge" || t == "Firefox" || t == "Opera"
+            || t == "Vivaldi" || t == "Brave";
     }
 
     // ---------- управление ----------
@@ -408,6 +411,8 @@ static class Mixer
         if (a.Contains("chrome")) return "chrome";
         if (a.Contains("firefox") || a == "308046b0af4a39cb") return "firefox";
         if (a.Contains("opera")) return "opera";
+        if (a.Contains("vivaldi")) return "vivaldi";
+        if (a.Contains("brave")) return "brave";
         if (a.Contains("zunemusic")) return "microsoft.media.player";
         if (a.Contains("applemusic")) return "applemusic";
         int bang = a.LastIndexOf('!');
