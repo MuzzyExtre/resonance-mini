@@ -1,7 +1,8 @@
 // Вид «Панель задач»: узкая прозрачная полоса прямо на панели задач — обложка, название и кнопки.
 // Своих кнопок внутрь панели Windows 11 программам добавлять не даёт, поэтому это отдельное окно, которое
 // стоит на панели слева от значков у часов и держится поверх неё. Мышью его можно передвинуть вдоль панели
-// и на панель другого экрана; на весь экран (игра, видео) — прячется.
+// и на панель другого экрана. Когда что-то развёрнуто на весь экран, виджет на это время принимает тот вид,
+// которым пользовались вне панели задач, а потом возвращается на панель.
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -31,14 +32,26 @@ sealed partial class MiniWindow
     DispatcherTimer barWatch;
     bool barLight;                 // светлая панель задач — тёмный текст
 
-    public bool Taskbar { get { return taskbar; } }
+    bool suspended;                // на время полного экрана полоса уступила обычному виду
+    int fullTicks;
+    string outside = "classic";    // вид вне панели задач: classic | mini | overlay
+    public bool Taskbar { get { return taskbar || suspended; } }
+    public string Outside { get { return outside; } set { outside = value == "mini" || value == "overlay" ? value : "classic"; } }
     public double BarOffset { get { return barOffset; } set { barOffset = Math.Max(0, value); } }
 
     public void SetTaskbar(bool on, bool save)
     {
+        if (suspended)
+        {
+            /* вид выбрали сами, пока шёл полный экран, — на панель он больше не вернётся сам */
+            suspended = false;
+            if (barWatch != null) barWatch.Stop();
+            if (!on) { if (save) Saved(); return; }
+        }
         if (on == taskbar) return;
         if (on)
         {
+            if (save || overlay || mini) outside = overlay ? "overlay" : mini ? "mini" : "classic";
             LeaveOverlay();
             mini = false;
             floating = new Point(Left, Top);
@@ -72,6 +85,55 @@ sealed partial class MiniWindow
         if (under != null) under.Clear = clear;
         layoutKey = -1;
         if (docked) { Left = floating.X; Top = floating.Y; }
+    }
+
+    // ---------- полный экран ----------
+    // раз в 400 мс: стоим на панели или, пока что-то на весь экран, показываемся обычным виджетом
+    void WatchBar()
+    {
+        if (!taskbar && !suspended) return;
+        TaskPanel p = Chosen(Panels());
+        if (p != null && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
+        {
+            bool? full = FullScreen(p.Monitor);
+            /* два раза подряд — чтобы не дёргаться на мгновенных переключениях окон */
+            fullTicks = full == null || full.Value == suspended ? 0 : fullTicks + 1;
+            if (fullTicks >= 2)
+            {
+                fullTicks = 0;
+                if (full.Value) Suspend(); else Resume();
+                return;
+            }
+        }
+        PlaceBar();
+    }
+
+    public void Suspend()
+    {
+        if (!taskbar || !barDocked) return;
+        Point back = floating;
+        LeaveTaskbar();
+        suspended = true;
+        ShowState(last);
+        if (outside == "mini") SetMini(true, false);
+        else if (outside == "overlay") { SetOverlay(true, false); Dock(back); }
+        UpdateLayout();
+        UpdateSide();
+        ApplyFade(false);
+        ApplyCorners();
+        barWatch.Start();
+    }
+
+    public void Resume()
+    {
+        if (!suspended) return;
+        LeaveOverlay();            // окно встаёт туда, где стояла обложка, — это место и запомнится
+        mini = false;
+        suspended = false;
+        ShowState(last);
+        UpdateLayout();
+        SetTaskbar(true, false);
+        ApplyCorners();
     }
 
     // ---------- сама полоса ----------
@@ -254,11 +316,16 @@ sealed partial class MiniWindow
         return panels.Count > 0 ? panels[0] : null;
     }
 
-    // на этом экране кто-то развернулся на весь экран
-    static bool FullScreen(Area monitor)
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    // на этом экране кто-то развернулся на весь экран; null — активны мы сами, по этому судить нельзя
+    static bool? FullScreen(Area monitor)
     {
         IntPtr front = GetForegroundWindow();
         if (front == IntPtr.Zero) return false;
+        uint pid;
+        GetWindowThreadProcessId(front, out pid);
+        if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return null;
         string c = ClassOf(front);
         if (c == "Progman" || c == "WorkerW" || c.StartsWith("Shell_") || c.StartsWith("Windows.UI.Core")) return false;
         Area w;
@@ -282,7 +349,7 @@ sealed partial class MiniWindow
         if (barWatch == null)
         {
             barWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-            barWatch.Tick += (s, e) => PlaceBar();
+            barWatch.Tick += (s, e) => WatchBar();
         }
         barDocked = true;
         barWatch.Start();
@@ -295,8 +362,6 @@ sealed partial class MiniWindow
         if (!taskbar || !barDocked || hwnd == IntPtr.Zero || Mouse.LeftButton == MouseButtonState.Pressed) return;
         TaskPanel p = Chosen(Panels());
         if (p == null) return;
-        bool away = FullScreen(p.Monitor) && !(menu != null && menu.IsOpen);
-        Opacity = away ? 0 : 1; IsHitTestVisible = !away;
         barLight = LightTaskbar();
         double s = p.Scale, h = Math.Max(32, Math.Min(64, (p.Rect.Bottom - p.Rect.Top) / s));
         if (Math.Abs(h - barH) > 0.5) { barH = h; ShowState(last); }

@@ -217,7 +217,7 @@ sealed partial class MiniWindow : Window
     readonly StackPanel controls, actions;
     readonly Grid textBox, rail, titleBox;
     bool mini, compactApplied;     // мини-вид: без позиции, кнопки под названием
-    public bool Mini { get { return mini; } }
+    public bool Mini { get { return mini && !suspended; } }   // временный вид на полный экран не сохраняется
 
     /* оверлей: в покое только обложка, под мышью раскрывается в мини-вид. Обложка при этом стоит на месте:
        в правой половине экрана панель выезжает влево (mirrored), в левой — вправо */
@@ -231,7 +231,7 @@ sealed partial class MiniWindow : Window
     double shownRadius;
     DispatcherTimer watch;
     const double OpenMs = 300, CloseMs = 240, FullH = Art + Pad * 2;
-    public bool Overlay { get { return overlay; } }
+    public bool Overlay { get { return overlay && !suspended; } }
     bool Compact { get { return mini || overlay; } }
     bool Folding { get { return overlay && login.Visibility != Visibility.Visible; } }   // экран входа — обычное окно
     readonly Grid progressRow;
@@ -522,7 +522,8 @@ sealed partial class MiniWindow : Window
         card.MouseLeave += (s, e) => Hover(false);
         MouseEnter += (s, e) => { hovered = true; ApplyFade(true); };
         MouseLeave += (s, e) => { hovered = false; ApplyFade(true); };
-        SizeChanged += (s, e) => KeepCorner();
+        SizeChanged += (s, e) => { KeepCorner(); UpdateSide(); };
+        LocationChanged += (s, e) => UpdateSide();
         /* место из настроек — это место обложки: ставим оверлей, когда окно уже на экране */
         /* Loaded приходит ещё до того, как программа поставила окно на сохранённое место, — встраиваемся
            чуть позже, иначе запомнится временное место за экраном */
@@ -530,6 +531,7 @@ sealed partial class MiniWindow : Window
         {
             if (Folding && !docked) Dock(new Point(Left, Top));
             if (taskbar && !barDocked) { floating = new Point(Left, Top); DockBar(); }
+            UpdateSide();
         }), DispatcherPriority.Background);
         /* размер — за края и углы, пропорции сохраняются */
         card.PreviewMouseMove += (s, e) =>
@@ -767,10 +769,25 @@ sealed partial class MiniWindow : Window
         return p.X >= a.X && p.X < b.X && p.Y >= a.Y && p.Y < b.Y;
     }
 
+    /* в правой половине экрана обложка встаёт к правому краю, в левой — к левому. У оверлея сторону решает
+       Dock: там вместе с ней переезжает и само окно */
+    void UpdateSide()
+    {
+        if (overlay || taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
+        Rect area = WorkArea();
+        bool side = Left + ActualWidth / 2 > area.Left + area.Width / 2;
+        if (side == mirrored) return;
+        mirrored = side;
+        ShowState(last);
+    }
+
+    // для снимков без экрана
+    public void Mirror() { mirrored = true; ShowState(last); }
+
     /* кнопки те же самые, они только переезжают. Экран входа с QR-кодом всегда обычной ширины */
     void ApplyView(bool linking)
     {
-        bool compact = Compact, flip = overlay && mirrored && !linking, fixedSize = overlay && !linking;
+        bool compact = Compact, flip = mirrored && !linking, fixedSize = overlay && !linking;
         double width = linking ? CardW : compact ? MiniW : CardW;
         if (card.Width != width)
         {
@@ -816,14 +833,21 @@ sealed partial class MiniWindow : Window
         if (key == layoutKey) return;
         layoutKey = key;
         /* в мини-виде рядом с названием — место под «⋯», а само оно выше, чтобы вместить кнопки */
-        titleBox.Margin = new Thickness(flip ? 22 : 0, compact ? -3 : 3, compact && !flip ? 20 : 0, 0);
+        titleBox.Margin = new Thickness(compact && flip ? 22 : 0, compact ? -3 : 3, compact && !flip ? 20 : 0, 0);
+        /* в зеркальном мини «⋯» слева — исполнитель отступает вместе с названием */
+        artist.Margin = new Thickness(compact && flip ? 22 : 0, compact ? 0 : 2, 0, 0);
         moreLogin.HorizontalAlignment = flip ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         moreLogin.Margin = new Thickness(flip ? 6 : 0, 5, flip ? 0 : 6, 0);
-        GridLength fill = new GridLength(1, GridUnitType.Star), cover = new GridLength(Art);
-        player.ColumnDefinitions[0].Width = flip ? fill : cover;
-        player.ColumnDefinitions[2].Width = flip ? cover : fill;
-        Grid.SetColumn(art, flip ? 2 : 0);
-        Grid.SetColumn(textBox, flip ? 0 : 2);
+        /* обычно: обложка | отступ | текст | кнопки; зеркально: кнопки | текст | отступ | обложка */
+        GridLength fill = new GridLength(1, GridUnitType.Star), cover = new GridLength(Art), gap = new GridLength(12), own = GridLength.Auto;
+        GridLength[] widths = flip ? new[] { own, fill, gap, cover } : new[] { cover, gap, fill, own };
+        for (int i = 0; i < 4; i++) player.ColumnDefinitions[i].Width = widths[i];
+        Grid.SetColumn(art, flip ? 3 : 0);
+        Grid.SetColumn(textBox, flip ? 1 : 2);
+        Grid.SetColumn(rail, flip ? 0 : 3);
+        rail.Margin = new Thickness(flip ? 0 : 8, 0, flip ? 8 : 0, 0);
+        actions.HorizontalAlignment = flip ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        if (!compact) { controls.HorizontalAlignment = flip ? HorizontalAlignment.Left : HorizontalAlignment.Right; controls.Margin = new Thickness(flip ? 2 : 0, 0, flip ? 0 : 2, 0); }
         LayoutGlow();
         DrawReveal();
     }
@@ -842,7 +866,7 @@ sealed partial class MiniWindow : Window
     {
         glowLayer.Visibility = glow > 0 ? Visibility.Visible : Visibility.Collapsed;
         double size = Art + glow * 2, c = Pad + Art / 2, inner = Art / size;
-        double cx = overlay && mirrored ? MiniW - c : c;
+        double cx = mirrored ? card.Width - c : c;
         RadialGradientBrush mask = new RadialGradientBrush();
         mask.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0));
         mask.GradientStops.Add(new GradientStop(Color.FromArgb(235, 0, 0, 0), inner));
@@ -1515,6 +1539,23 @@ sealed partial class MiniWindow : Window
     }
 
     /* меню: главная страница и разделы. Раздел открывается в том же окошке, «‹» возвращает назад */
+    // правый клик по значку в трее — то же меню у курсора
+    public void ShowTrayMenu()
+    {
+        if (menu != null) menu.IsOpen = false;
+        menu = new Popup { Child = BuildMenu(""), AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade, Placement = PlacementMode.MousePoint };
+        Popup opened = menu;
+        opened.Opened += (s, e) =>
+        {
+            /* без этого меню из трея не закроется по щелчку мимо него */
+            HwndSource source = PresentationSource.FromVisual(opened.Child) as HwndSource;
+            if (source != null) SetForegroundWindow(source.Handle);
+        };
+        menu.IsOpen = true;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
     public Border BuildMenu(string page)
     {
         Border box = MenuBox(null);
@@ -1535,11 +1576,12 @@ sealed partial class MiniWindow : Window
         }
         if (page == "view")
         {
-            items.Children.Add(MenuItem("Классический", !mini && !overlay && !taskbar, () => { SetMini(false, false); SetOverlay(false, false); SetTaskbar(false, false); Saved(); }));
+            items.Children.Add(MenuItem("Классический", !mini && !overlay && !taskbar, () => { SetTaskbar(false, false); SetMini(false, false); SetOverlay(false, false); UpdateSide(); Saved(); }));
             items.Children.Add(MenuItem("Мини — обложка и кнопки", mini, () => { SetTaskbar(false, false); SetOverlay(false, false); SetMini(true, true); }));
             items.Children.Add(MenuItem("Оверлей — обложка, остальное при наведении", overlay, () => { SetTaskbar(false, false); SetOverlay(true, true); }));
-            items.Children.Add(MenuItem("Панель задач — кнопки на панели", taskbar, () => SetTaskbar(true, true)));
-            if (taskbar) AddScreens(items);
+            items.Children.Add(MenuItem("Панель задач — кнопки на панели", Taskbar, () => SetTaskbar(true, true)));
+            if (Taskbar) AddScreens(items);
+            if (Taskbar) items.Children.Add(Note("На весь экран виджет принимает вид: " + (outside == "overlay" ? "оверлей" : outside == "mini" ? "мини" : "классический")));
         }
         else if (page == "look")
         {
@@ -1574,7 +1616,7 @@ sealed partial class MiniWindow : Window
         }
         else
         {
-            string view = taskbar ? "панель задач" : overlay ? "оверлей" : mini ? "мини" : "классический";
+            string view = Taskbar ? "панель задач" : overlay ? "оверлей" : mini ? "мини" : "классический";
             string choice = Sources.Choice;
             if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
             string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
@@ -1585,7 +1627,8 @@ sealed partial class MiniWindow : Window
             items.Children.Add(Rule());
             if (station.Phase == "connected") items.Children.Add(MenuItem("Включить на Станции по ссылке (Ctrl+V)", null, PlayClipboard));
             if (!linked && !Sources.Connecting) items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
-            items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
+            if (IsVisible) items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
+            else items.Children.Add(MenuItem("Показать виджет", null, () => { Show(); Activate(); }));
             items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
         }
         box.Child = items;

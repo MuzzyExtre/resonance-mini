@@ -17,7 +17,7 @@ using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 /* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.9.2.0")]
+[assembly: AssemblyVersion("1.10.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
@@ -25,6 +25,7 @@ sealed class Settings
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true, Mini, Overlay, Clear, Taskbar, AutoUpdate = true;
     public double BarOffset;                      // сдвиг полосы на панели задач
+    public string Outside = "classic";            // вид вне панели задач — в него виджет уходит на полный экран
     public string BarScreen = "";                 // на панели какого экрана; "" — основного
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
@@ -49,6 +50,7 @@ sealed class Settings
                 if (d.ContainsKey("taskbar")) s.Taskbar = d["taskbar"] is bool && (bool)d["taskbar"];
                 if (d.ContainsKey("barOffset")) s.BarOffset = Convert.ToDouble(d["barOffset"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("barScreen")) s.BarScreen = d["barScreen"] as string ?? "";
+                if (d.ContainsKey("outside")) s.Outside = d["outside"] as string ?? "classic";
                 if (d.ContainsKey("clear")) s.Clear = d["clear"] is bool && (bool)d["clear"];
                 if (d.ContainsKey("autoUpdate")) s.AutoUpdate = !(d["autoUpdate"] is bool) || (bool)d["autoUpdate"];
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
@@ -74,6 +76,7 @@ sealed class Settings
         d["clear"] = Clear;
         d["taskbar"] = Taskbar;
         d["barOffset"] = Math.Round(BarOffset);
+        d["outside"] = Outside;
         d["barScreen"] = BarScreen;
         d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
@@ -130,6 +133,7 @@ static class App
             if (set.Overlay) w.SetOverlay(true, false);
             w.BarOffset = set.BarOffset;
             w.BarScreen = set.BarScreen;
+            w.Outside = set.Outside;
             if (set.Taskbar) w.SetTaskbar(true, false);
             Place(w, set);
 
@@ -139,16 +143,13 @@ static class App
             tray.Text = "Resonance Mini";
             Action toggle = () => { if (w.IsVisible) w.Hide(); else { w.Show(); w.Activate(); } };
             tray.MouseClick += (s, e) => { if (e.Button == WinForms.MouseButtons.Left) toggle(); };
-            WinForms.ContextMenuStrip cm = new WinForms.ContextMenuStrip();
-            cm.Items.Add("Показать / скрыть", null, (s, e) => toggle());
-            cm.Items.Add("Закрыть", null, (s, e) => app.Shutdown());
-            tray.ContextMenuStrip = cm;
+            tray.MouseUp += (s, e) => { if (e.Button == WinForms.MouseButtons.Right) w.ShowTrayMenu(); };
             tray.Visible = true;
 
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Save(); };
             /* место пишется на диск сразу после перемещения (через секунду покоя), а не только при выходе:
                так оно не теряется ни при обновлении, ни при выключении компьютера */
             System.Windows.Threading.DispatcherTimer keep = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -349,6 +350,7 @@ static class App
         BitmapSource cover = Picture(args.Length > 3 ? args[3] : null);
         if (full.Contains("+mini")) w.SetMini(true, false);
         if (full.Contains("+overlay")) w.SetOverlay(true, false);
+        if (full.Contains("+mirror")) w.Mirror();
         w.Preview(s, s.HasTrack ? cover : null, hover);
         FrameworkElement root;
         if (state == "menu") root = w.BuildMenu(args.Length > 3 && args[3].StartsWith("page:") ? args[3].Substring(5) : "");
