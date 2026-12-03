@@ -18,7 +18,7 @@ using Microsoft.Win32;
 
 sealed partial class MiniWindow
 {
-    const double BarW = 300;
+    const double BarW = 328;
 
     bool taskbar, barDocked;
     double barOffset;              // на сколько правый край полосы отодвинут влево от значков у часов
@@ -28,11 +28,12 @@ sealed partial class MiniWindow
     Border barHover;
     ImageBrush barArt;
     TextBlock barNote, barTitle, barArtist;
-    IconButton barPrev, barPlay, barNext, barLike;
+    IconButton barPrev, barPlay, barNext, barLike, barDislike;
     DispatcherTimer barWatch;
     bool barLight;                 // светлая панель задач — тёмный текст
 
     bool suspended;                // на время полного экрана полоса уступила обычному виду
+    Point restSpot, shownSpot;     // место вне панели и куда виджет встал на время полного экрана
     int fullTicks;
     string outside = "classic";    // вид вне панели задач: classic | mini | overlay
     public bool Taskbar { get { return taskbar || suspended; } }
@@ -80,6 +81,8 @@ sealed partial class MiniWindow
         Opacity = 1; IsHitTestVisible = true;
         if (bar != null) bar.Visibility = Visibility.Collapsed;
         card.Height = double.NaN;
+        card.Width = mini ? MiniW : CardW;
+        anchorPending = false;
         tint.Visibility = frame.Visibility = Visibility.Visible;
         zoom.ScaleX = zoom.ScaleY = scale;
         if (under != null) under.Clear = clear;
@@ -95,13 +98,13 @@ sealed partial class MiniWindow
         TaskPanel p = Chosen(Panels());
         if (p != null && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
         {
-            bool? full = FullScreen(p.Monitor);
-            /* два раза подряд — чтобы не дёргаться на мгновенных переключениях окон */
-            fullTicks = full == null || full.Value == suspended ? 0 : fullTicks + 1;
-            if (fullTicks >= 2)
+            bool full = FullScreen(p.Monitor);
+            /* несколько раз подряд — чтобы не дёргаться, пока приложение разворачивается и расставляет окна */
+            fullTicks = full == suspended ? 0 : fullTicks + 1;
+            if (fullTicks >= (full ? 2 : 3))
             {
                 fullTicks = 0;
-                if (full.Value) Suspend(); else Resume();
+                if (full) Suspend(); else Resume();
                 return;
             }
         }
@@ -111,14 +114,24 @@ sealed partial class MiniWindow
     public void Suspend()
     {
         if (!taskbar || !barDocked) return;
-        Point back = floating;
+        restSpot = floating;
         LeaveTaskbar();
         suspended = true;
+        mini = outside == "mini";
+        card.Width = mini ? MiniW : CardW;
         ShowState(last);
-        if (outside == "mini") SetMini(true, false);
-        else if (outside == "overlay") { SetOverlay(true, false); Dock(back); }
+        UpdateLayout();
+        if (outside == "overlay") { SetOverlay(true, false); Dock(restSpot); }
+        else
+        {
+            /* место могли запомнить у самого низа, под панелью задач — на время полного экрана целиком на экране */
+            double w = card.Width * scale, h = ActualHeight;
+            Left = Clamp(restSpot.X, SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - w);
+            Top = Clamp(restSpot.Y, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - h);
+        }
         UpdateLayout();
         UpdateSide();
+        shownSpot = Home;
         ApplyFade(false);
         ApplyCorners();
         barWatch.Start();
@@ -127,13 +140,19 @@ sealed partial class MiniWindow
     public void Resume()
     {
         if (!suspended) return;
-        LeaveOverlay();            // окно встаёт туда, где стояла обложка, — это место и запомнится
+        /* перетащили во время полного экрана — запоминаем новое место, иначе остаётся прежнее */
+        Point now = Home;
+        Point rest = Math.Abs(now.X - shownSpot.X) > 1 || Math.Abs(now.Y - shownSpot.Y) > 1 ? now : restSpot;
+        LeaveOverlay();
         mini = false;
         suspended = false;
-        ShowState(last);
-        UpdateLayout();
+        anchorPending = false;
         SetTaskbar(true, false);
-        ApplyCorners();
+        floating = rest;
+        anchorPending = false;
+        PlaceBar();
+        if (keeper != null) keeper.Nudge();
+        Saved();
     }
 
     // ---------- сама полоса ----------
@@ -168,11 +187,15 @@ sealed partial class MiniWindow
         barPlay = new IconButton(Ui.Play, 30, 13, false);
         barNext = new IconButton(Ui.Next, 28, 12, false);
         barLike = new IconButton(Ui.Heart, 28, 12, false);
+        barDislike = new IconButton(Ui.Dislike, 28, 12, false);
         barPrev.Click += () => prev.PerformClick();
         barPlay.Click += () => play.PerformClick();
         barNext.Click += () => next.PerformClick();
-        barLike.Click += () => { Rate(true); barLike.Pulse(); };
-        buttons.Children.Add(barPrev); buttons.Children.Add(barPlay); buttons.Children.Add(barNext); buttons.Children.Add(barLike);
+        barLike.Click += () => Rate(true);
+        barDislike.Click += () => Rate(false);
+        Ui.Tip(barDislike, "Не нравится — сразу следующий трек");
+        Ui.Tip(barLike, "Мне нравится");
+        foreach (IconButton b in new[] { barDislike, barPrev, barPlay, barNext, barLike }) buttons.Children.Add(b);
         Grid.SetColumn(buttons, 2);
         row.Children.Add(buttons);
         bar.Children.Add(row);
@@ -213,22 +236,25 @@ sealed partial class MiniWindow
         barPrev.Visibility = barNext.Visibility = controlsOn && track ? Visibility.Visible : Visibility.Collapsed;
         barPlay.Glyph = track && s.Playing ? Ui.Pause : Ui.Play;
         bool can = track && s.CanRate;
-        bool loved = can && (s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5 ? rateLike : s.Liked);
-        barLike.Visibility = can ? Visibility.Visible : Visibility.Collapsed;
+        bool fresh = s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5;
+        bool loved = can && (fresh ? rateLike : s.Liked), hated = can && (fresh ? rateDislike : s.Disliked);
+        liked = loved; disliked = hated;   // по ним Rate решает, поставить оценку или снять
+        barLike.Visibility = barDislike.Visibility = can ? Visibility.Visible : Visibility.Collapsed;
         barLike.Glyph = loved ? Ui.HeartFill : Ui.Heart;
         if (!track) { barArt.ImageSource = null; barNote.Visibility = Visibility.Visible; }
-        PaintBar(loved);
+        PaintBar(loved, hated);
         return true;
     }
 
     // цвета под тему панели задач
-    void PaintBar(bool loved)
+    void PaintBar(bool loved, bool hated)
     {
         Brush text = barLight ? Ui.Brush(255, 0x14, 0x16, 0x1C) : Ui.White;
         barTitle.Foreground = text;
         barArtist.Foreground = barLight ? Ui.Brush(0xB0, 0x14, 0x16, 0x1C) : Ui.Dim;
         barPrev.GlyphBrush = barPlay.GlyphBrush = barNext.GlyphBrush = text;
         barLike.GlyphBrush = loved ? Ui.Love : text;
+        barDislike.GlyphBrush = hated ? Ui.Love : text;
     }
 
     void BarCover(BitmapSource img)
@@ -250,7 +276,6 @@ sealed partial class MiniWindow
     [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr arg);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Area r);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref Screenful info);
@@ -317,20 +342,37 @@ sealed partial class MiniWindow
     }
 
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
 
-    // на этом экране кто-то развернулся на весь экран; null — активны мы сами, по этому судить нельзя
-    static bool? FullScreen(Area monitor)
+    /* есть ли на этом экране приложение на весь экран. Смотрим окна сверху вниз, а не только активное: поверх
+       полноэкранного браузера то и дело всплывают его подсказки и меню, и по активному окну виджет дёргался бы.
+       Небольшие окна пропускаем; первым попалось большое обычное — значит, полный экран закрыт им */
+    static bool FullScreen(Area monitor)
     {
-        IntPtr front = GetForegroundWindow();
-        if (front == IntPtr.Zero) return false;
-        uint pid;
-        GetWindowThreadProcessId(front, out pid);
-        if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return null;
-        string c = ClassOf(front);
-        if (c == "Progman" || c == "WorkerW" || c.StartsWith("Shell_") || c.StartsWith("Windows.UI.Core")) return false;
-        Area w;
-        if (!GetWindowRect(front, out w)) return false;
-        return w.Left <= monitor.Left && w.Top <= monitor.Top && w.Right >= monitor.Right && w.Bottom >= monitor.Bottom;
+        bool full = false;
+        uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        long screen = (long)(monitor.Right - monitor.Left) * (monitor.Bottom - monitor.Top);
+        EnumWindows((h, arg) =>
+        {
+            const int ClickThrough = 0x20, Cloaked = 14;
+            if (!IsWindowVisible(h) || IsIconic(h) || (GetWindowLong(h, -20) & ClickThrough) != 0) return true;
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            int cloaked;
+            if (pid == self || (DwmGetWindowAttribute(h, Cloaked, out cloaked, 4) == 0 && cloaked != 0)) return true;
+            string c = ClassOf(h);
+            if (c == "Progman" || c == "WorkerW" || c.StartsWith("Shell_") || c.StartsWith("Windows.UI.Core")) return true;
+            Area w;
+            if (!GetWindowRect(h, out w)) return true;
+            if (w.Left <= monitor.Left && w.Top <= monitor.Top && w.Right >= monitor.Right && w.Bottom >= monitor.Bottom) { full = true; return false; }
+            long seen = (long)Math.Max(0, Math.Min(w.Right, monitor.Right) - Math.Max(w.Left, monitor.Left))
+                      * Math.Max(0, Math.Min(w.Bottom, monitor.Bottom) - Math.Max(w.Top, monitor.Top));
+            return seen < screen / 2;
+        }, IntPtr.Zero);
+        return full;
     }
 
     static bool LightTaskbar()

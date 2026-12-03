@@ -55,6 +55,9 @@ sealed class TopKeeper : IDisposable
         };
     }
 
+    // что-то только что переставило окна — проверим несколько раз подряд, не дожидаясь двух секунд
+    public void Nudge() { left = 8; soon.Stop(); soon.Start(); }
+
     void Raise()
     {
         IntPtr[] w = windows();
