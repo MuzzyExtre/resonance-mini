@@ -658,7 +658,8 @@ sealed partial class MiniWindow : Window
     }
 
     // место обложки в покое — оно и запоминается
-    public Point Home { get { return taskbar && barDocked ? floating : docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
+    Point? moving;                 // оверлей переезжает: это место обложки, куда он встаёт
+    public Point Home { get { return moving.HasValue ? moving.Value : taskbar && barDocked ? floating : docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
 
     double CoverX { get { return mirrored ? MiniW - Pad - Art : Pad; } }
 
@@ -673,9 +674,11 @@ sealed partial class MiniWindow : Window
         bool side = cover.X + Art * scale / 2 > area.Left + area.Width / 2;
         if (side != mirrored) { mirrored = side; ShowState(last); }
         UpdateLayout();
-        docked = false;   // пока окно переезжает, место ещё старое
+        /* пока окно переезжает, отвечаем местом обложки, куда оно встаёт, — именно это и сохраняется */
+        moving = cover;
         Left = cover.X - CoverX * scale; Top = cover.Y - Pad * scale;
         docked = true;
+        moving = null;
         DrawReveal();
     }
 
@@ -1561,6 +1564,7 @@ sealed partial class MiniWindow : Window
             bool autoUpdate = GetAutoUpdate != null && GetAutoUpdate();
             items.Children.Add(MenuItem("Обновлять автоматически", autoUpdate, () => { if (SetAutoUpdate != null) SetAutoUpdate(!autoUpdate); }));
             items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
+            items.Children.Add(MenuItem("Что нового в версиях", null, () => Updater.ShowChanges(null)));
             items.Children.Add(Rule());
             if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
             else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));

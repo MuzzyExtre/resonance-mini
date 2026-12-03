@@ -30,6 +30,16 @@ static class Updater
     const int MaxSize = 50 << 20;
     static int busy;
 
+    const string Pages = "https://github.com/MuzzyExtre/resonance-mini/releases";
+
+    // что изменилось: открыть в браузере все релизы или релиз одной версии. Описания живут на GitHub,
+    // в программе их нет — вес не растёт
+    public static void ShowChanges(Version version)
+    {
+        try { Process.Start(version == null ? Pages : Pages + "/tag/v" + version.ToString(3)); }
+        catch (Exception e) { Station.Log("не открылась страница релизов: " + e.Message); }
+    }
+
     public static Version Current { get { return Three(Assembly.GetExecutingAssembly().GetName().Version); } }
     static Version Three(Version v) { return new Version(v.Major, v.Minor, Math.Max(0, v.Build)); }
 

@@ -17,7 +17,7 @@ using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 /* версия программы — по ней идёт обновление; тег релиза на GitHub должен быть таким же (v1.7.0) */
-[assembly: AssemblyVersion("1.9.1.0")]
+[assembly: AssemblyVersion("1.9.2.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 sealed class Settings
@@ -156,7 +156,7 @@ static class App
             w.LocationChanged += (s, e) =>
             {
                 Point at = w.Home;
-                if (at.X <= -9000 || double.IsNaN(at.X)) return;   // окно ещё не поставили на место
+                if (at.X <= -9000 || at.Y <= -9000 || double.IsNaN(at.X) || double.IsNaN(at.Y)) return;   // окно ещё не поставили на место
                 set.X = at.X; set.Y = at.Y;
                 keep.Stop(); keep.Start();
             };
@@ -185,7 +185,14 @@ static class App
             Players.Start();
             string self = Assembly.GetExecutingAssembly().Location;
             Updater.CleanUp(self);
-            if (updated) tray.ShowBalloonTip(3000, "Resonance Mini", "Обновлено до версии " + Updater.Current, WinForms.ToolTipIcon.None);
+            if (updated)
+            {
+                /* по нажатию на уведомление — что изменилось в этой версии */
+                EventHandler changes = (s, e) => Updater.ShowChanges(Updater.Current);
+                tray.BalloonTipClicked += changes;
+                tray.BalloonTipClosed += (s, e) => tray.BalloonTipClicked -= changes;
+                tray.ShowBalloonTip(5000, "Resonance Mini", "Обновлено до версии " + Updater.Current + ". Нажмите, чтобы посмотреть, что нового", WinForms.ToolTipIcon.None);
+            }
             StartUpdates(app, w, tray, set, self);
             app.Run();
         }
@@ -285,13 +292,16 @@ static class App
     {
         w.WindowStartupLocation = WindowStartupLocation.Manual;
         w.Left = -10000; w.Top = -10000;
+        /* место запоминаем сразу: пока ставим окно по горизонтали, сохранение места уже срабатывает
+           и переписало бы вертикаль в настройках временным значением */
+        Settings saved = new Settings { X = s.X, Y = s.Y };
         w.SourceInitialized += (o, e) =>
         {
             Rect area = SystemParameters.WorkArea, all = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
                 SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
             w.UpdateLayout();
             double width = w.ActualWidth > 0 ? w.ActualWidth : 428, height = w.ActualHeight > 0 ? w.ActualHeight : 128;
-            if (OnScreen(s, all, w.Overlay ? 68 : width)) { w.Left = s.X; w.Top = s.Y; }
+            if (OnScreen(saved, all, w.Overlay ? 68 : width)) { w.Left = saved.X; w.Top = saved.Y; }
             else { w.Left = area.Right - width - 4; w.Top = area.Bottom - height - 4; }
         };
     }
