@@ -46,6 +46,38 @@ static class Smooth
         };
     }
 
+    // ширина столбца сетки за ms миллисекунд (0 — сразу); новый вызов подхватывает с того места, где был прошлый
+    public static void Column(ColumnDefinition c, double to, int ms)
+    {
+        double from = c.Width.IsAbsolute ? c.Width.Value : c.ActualWidth;
+        if (ms <= 0 || Math.Abs(from - to) < 0.5) { Stop(c); c.Width = new GridLength(to); return; }
+        Tween(c, from, to, ms, v => c.Width = new GridLength(v));
+    }
+
+    static readonly System.Collections.Generic.Dictionary<object, EventHandler> running = new System.Collections.Generic.Dictionary<object, EventHandler>();
+
+    static void Stop(object key)
+    {
+        EventHandler old;
+        if (running.TryGetValue(key, out old)) { CompositionTarget.Rendering -= old; running.Remove(key); }
+    }
+
+    // значение от from до to с замедлением к концу, по кадрам экрана
+    public static void Tween(object key, double from, double to, int ms, Action<double> set)
+    {
+        Stop(key);
+        DateTime start = DateTime.UtcNow;
+        EventHandler tick = null;
+        tick = (s, e) =>
+        {
+            double t = Math.Min(1, (DateTime.UtcNow - start).TotalMilliseconds / ms);
+            set(from + (to - from) * (1 - Math.Pow(1 - t, 3)));
+            if (t >= 1) Stop(key);
+        };
+        running[key] = tick;
+        CompositionTarget.Rendering += tick;
+    }
+
     // раздел только что открыли: проступает и чуть поднимается на место
     public static void Arrive(UIElement el)
     {

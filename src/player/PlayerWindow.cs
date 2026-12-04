@@ -333,7 +333,7 @@ sealed partial class PlayerWindow : Window
         Title = "Resonance Плеер";
         Frameless();
         Rect area = SystemParameters.WorkArea;
-        MinWidth = 960; MinHeight = 600;
+        MinWidth = 640; MinHeight = 520;
         Width = Math.Max(MinWidth, Math.Min(Library.Width, area.Width - 32));
         Height = Math.Max(MinHeight, Math.Min(Library.Height, area.Height - 32));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -512,9 +512,26 @@ sealed partial class PlayerWindow : Window
 
     static Image WashImage()
     {
-        Image i = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, Effect = new BlurEffect { Radius = 90, RenderingBias = RenderingBias.Performance } };
-        RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.LowQuality);
+        /* картинка уже размыта и маленькая — растягивать её дёшево, окно меняет размер без рывков */
+        Image i = new Image { Stretch = Stretch.UniformToFill, Opacity = 0 };
+        RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.Linear);
         return i;
+    }
+
+    // обложка, размытая до цветных пятен один раз: маленькая картинка вместо размытия всего окна на каждом кадре
+    static BitmapSource Soft(BitmapSource src)
+    {
+        if (src == null) return null;
+        const int W = 192, H = 120, Pad = 40;
+        Image pic = new Image { Source = src, Stretch = Stretch.UniformToFill, Width = W + Pad * 2, Height = H + Pad * 2, Margin = new Thickness(-Pad), Effect = new BlurEffect { Radius = 16, KernelType = KernelType.Gaussian } };
+        Grid g = new Grid { Width = W, Height = H, ClipToBounds = true };
+        g.Children.Add(pic);
+        g.Measure(new Size(W, H));
+        g.Arrange(new Rect(0, 0, W, H));
+        RenderTargetBitmap rt = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32);
+        rt.Render(g);
+        rt.Freeze();
+        return rt;
     }
 
     // новая обложка проявляется поверх старой
@@ -524,7 +541,7 @@ sealed partial class PlayerWindow : Window
         washFront = !washFront;
         washLayer.Children.Remove(next);
         washLayer.Children.Add(next);
-        next.Source = img;
+        next.Source = Soft(img);
         Ui.Show(next, 0);
         if (instant) { Ui.Show(next, img != null ? WashOpacity : 0); Ui.Show(old, 0); return; }
         Ui.Fade(next, img != null ? WashOpacity : 0, 900);
@@ -534,12 +551,32 @@ sealed partial class PlayerWindow : Window
     // узкое окно: левая колонка уже
     bool narrowBar;
 
+    /* окно уже — освобождаем место для списка, плавно: панель «Сейчас играет» складывается (её можно открыть кнопкой),
+       ещё уже — слева остаются одни значки, а внизу — только главные кнопки */
+    bool rail, paneFits = true, paneForced, tinyBar;
+    ColumnDefinition[] barCols;
+    const double RailWidth = 80;
+
     void Fit(double width)
     {
-        sideCol.Width = new GridLength(width < 1240 ? 236 : 272);
-        searchBox.Width = width < 1120 ? 300 : 440;
+        int ms = IsLoaded && !instant ? 260 : 0;
+        bool thin = width < 900;
+        if (thin != rail) { rail = thin; footKey = ""; BuildSide(); ShowFoot(Station.Snap()); }
+        Smooth.Column(sideCol, thin ? RailWidth : width < 1240 ? 236 : 272, ms);
+        bool fits = width >= 1180;
+        if (fits != paneFits) { paneFits = fits; paneForced = false; ApplyPane(ms); }
+        searchBox.Width = width < 760 ? 220 : width < 1120 ? 300 : 440;
         narrowBar = width < 1180;
-        loud.Width = narrowBar ? 84 : 104;
+        tinyBar = width < 820;
+        loud.Width = tinyBar ? 64 : narrowBar ? 84 : 104;
+        /* узко: середина — сколько нужно кнопкам и полосе, остальное — названию трека */
+        bool micro = width < 740;   // совсем узко: без «вперемешку», повтора и ползунка громкости
+        shuffle.Visibility = repeat.Visibility = loud.Visibility = micro ? Visibility.Collapsed : Visibility.Visible;
+        barCols[1].Width = micro ? new GridLength(190) : tinyBar ? new GridLength(250) : Star(1.3);
+        barCols[2].Width = tinyBar ? GridLength.Auto : Star(1);
+        Visibility extra = tinyBar ? Visibility.Collapsed : Visibility.Visible;
+        lyricsButton.Visibility = sleepButton.Visibility = sourceButton.Visibility = extra;
+        barDislike.Visibility = tinyBar ? Visibility.Collapsed : barDislike.Visibility;
     }
 
     // ---------- слева: библиотека ----------
@@ -594,6 +631,7 @@ sealed partial class PlayerWindow : Window
 
     void Section(string text, Action add)
     {
+        if (rail) { if (side.Children.Count > 0) side.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(14, 10, 14, 10) }); return; }
         Grid g = new Grid { Margin = new Thickness(10, side.Children.Count == 0 ? 4 : 20, 2, 6) };
         TextBlock t = Ui.Label(text, 13.5, Ui.White, FontWeights.Bold, Ui.Text);
         t.VerticalAlignment = VerticalAlignment.Center;
@@ -612,6 +650,7 @@ sealed partial class PlayerWindow : Window
 
     void Hint(string text)
     {
+        if (rail) return;
         TextBlock t = Ui.Label(text, 12, Ui.Faint, FontWeights.Normal, Ui.Text);
         t.TextWrapping = TextWrapping.Wrap;
         t.Margin = new Thickness(10, 2, 10, 8);
@@ -620,6 +659,7 @@ sealed partial class PlayerWindow : Window
 
     void Act(string glyph, string text, Action act)
     {
+        if (rail) return;
         StackPanel p = new StackPanel { Orientation = Orientation.Horizontal };
         TextBlock icon = Ui.Label(glyph, 13, Ui.Dim, FontWeights.Normal, Ui.Icons);
         icon.VerticalAlignment = VerticalAlignment.Center;
@@ -648,6 +688,14 @@ sealed partial class PlayerWindow : Window
         g.Children.Add(words);
         SolidColorBrush bg = Ui.Brush((byte)(chosen ? 0x1F : 0), 255, 255, 255);
         Border b = new Border { Child = g, CornerRadius = new CornerRadius(14), Padding = new Thickness(8, 7, 8, 7), Background = bg, Cursor = Cursors.Hand };
+        if (rail)
+        {
+            /* узкое окно: только квадратик, название — подсказкой */
+            words.Visibility = Visibility.Collapsed;
+            b.Padding = new Thickness(4, 4, 4, 4);
+            b.HorizontalAlignment = HorizontalAlignment.Center;
+            b.ToolTip = title;
+        }
         b.MouseEnter += (x, e) => { if (!chosen) Ui.Tint(bg, Color.FromArgb(0x14, 255, 255, 255), 100); };
         b.MouseLeave += (x, e) => { if (!chosen) Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150); };
         b.MouseLeftButtonUp += (x, e) => Go(key);
@@ -679,7 +727,7 @@ sealed partial class PlayerWindow : Window
         string line = !signed ? "Плейлисты, лайки и Станция"
             : st.Phase == "connected" ? Speaker(st.Name) + " на связи"
             : st.Phase == "connecting" ? "Подключаюсь к Станции…" : st.Note.Length > 0 ? "Станции в сети нет" : "Ищу Станцию в сети…";
-        string key = signed + "|" + login + "|" + line;
+        string key = signed + "|" + login + "|" + line + "|" + rail;
         if (key == footKey) return;
         footKey = key;
         Grid g = new Grid();
@@ -713,6 +761,15 @@ sealed partial class PlayerWindow : Window
             t.MouseLeftButtonUp += (s, e) => Go("login");
             avatar.MouseLeftButtonUp += (s, e) => Go("login");
         }
+        if (rail)
+        {
+            /* узко: только шестерёнка */
+            avatar.Visibility = t.Visibility = Visibility.Collapsed;
+            gear.HorizontalAlignment = HorizontalAlignment.Center;
+            Grid.SetColumn(gear, 0);
+            Grid.SetColumnSpan(gear, 3);
+        }
+        foot.Padding = rail ? new Thickness(2, 6, 2, 6) : new Thickness(10, 9, 6, 9);
         foot.Child = g;
     }
 
@@ -1154,25 +1211,50 @@ sealed partial class PlayerWindow : Window
         return pill;
     }
 
+    bool PaneShown { get { return paneFits ? Library.NowPane : paneForced; } }
+
+    // показать или спрятать «Сейчас играет»; в узком окне — только пока окно узкое, настройку не трогаем
     void ShowPane(bool on)
     {
-        bool changed = on != Library.NowPane;
-        Library.NowPane = on;
-        pane.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        paneCol.Width = new GridLength(on ? PaneWidth : 0);
-        paneGap.Width = new GridLength(on ? 8 : 0);
+        if (!paneFits) paneForced = on;
+        else
+        {
+            bool changed = on != Library.NowPane;
+            Library.NowPane = on;
+            if (changed && IsLoaded) Library.Save();
+        }
+        ApplyPane(IsLoaded && !instant ? 260 : 0);
+    }
+
+    void ApplyPane(int ms)
+    {
+        bool on = PaneShown;
         if (paneButton != null) paneButton.GlyphBrush = on ? Gold : Ui.Dim;
-        if (changed && IsLoaded) Library.Save();
-        if (on && IsLoaded) Refresh();
+        Smooth.Column(paneGap, on ? 8 : 0, ms);
+        Smooth.Column(paneCol, on ? PaneWidth : 0, ms);
+        /* панель проступает, пока раздвигается место; уходя — гаснет и потом убирается совсем */
+        if (on)
+        {
+            pane.Visibility = Visibility.Visible;
+            if (ms > 0) pane.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(ms)));
+            else { pane.BeginAnimation(UIElement.OpacityProperty, null); pane.Opacity = 1; }
+            if (IsLoaded) Refresh();
+        }
+        else if (ms > 0)
+        {
+            DoubleAnimation fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ms * 0.7));
+            fade.Completed += (s, e) => { if (!PaneShown) pane.Visibility = Visibility.Collapsed; };
+            pane.BeginAnimation(UIElement.OpacityProperty, fade);
+        }
+        else { pane.BeginAnimation(UIElement.OpacityProperty, null); pane.Opacity = 0; pane.Visibility = Visibility.Collapsed; }
     }
 
     // ---------- низ: что играет и управление ----------
     UIElement Bar()
     {
         Grid bar = new Grid { Margin = new Thickness(12, 0, 16, 0), Background = Brushes.Transparent };
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1.3) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
+        barCols = new[] { new ColumnDefinition { Width = Star(1) }, new ColumnDefinition { Width = Star(1.3) }, new ColumnDefinition { Width = Star(1) } };
+        foreach (ColumnDefinition c in barCols) bar.ColumnDefinitions.Add(c);
 
         Grid left = new Grid { VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent };
         left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1187,7 +1269,7 @@ sealed partial class PlayerWindow : Window
         barPicture = new Rectangle { RadiusX = 12, RadiusY = 12 };
         cover.Children.Add(barPicture);
         Ui.Tip(cover, "Панель «Сейчас играет»");
-        cover.MouseLeftButtonUp += (s, e) => ShowPane(!Library.NowPane);
+        cover.MouseLeftButtonUp += (s, e) => ShowPane(!PaneShown);
         left.Children.Add(cover);
         StackPanel names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 8, 0) };
         barTitle = Ui.Label("", 14, Ui.White, FontWeights.SemiBold, Ui.Text);
@@ -1275,7 +1357,7 @@ sealed partial class PlayerWindow : Window
         Ui.Tip(queueButton, "Очередь");
         Ui.Tip(sourceButton, "Где играет: что показывать и чем управлять");
         Ui.Tip(volButton, "Без звука");
-        paneButton.Click += () => ShowPane(!Library.NowPane);
+        paneButton.Click += () => ShowPane(!PaneShown);
         queueButton.Click += () => Go(view == "queue" ? lastView : "queue");
         sourceButton.Click += () => ShowMenu(SourcePage(null), sourceButton, PlacementMode.Top);
         volButton.Click += Mute;
@@ -1538,8 +1620,8 @@ sealed partial class PlayerWindow : Window
             if (Station.Snap().Phase == "connected")
             {
                 string aim = Aim(kind);
-                actions.Children.Add(Chip("В плеере", aim == "here", () => { Library.Target = "here"; Library.Save(); FillActions(); }));
-                actions.Children.Add(Chip("На Станции", aim == "station", () => { Library.Target = "station"; Library.Save(); FillActions(); }));
+                actions.Children.Add(Chip("В плеере", aim == "here", () => { Choose(Sources.Own); FillActions(); }));
+                actions.Children.Add(Chip("На Станции", aim == "station", () => { Choose(Sources.StationOnly); FillActions(); }));
             }
             if (kind != "wave") actions.Children.Add(Pill("Скачать все", DownloadGlyph, false, () => { List<Song> all = new List<Song>(); foreach (SongRow r in rows) all.Add(r.Song); Download(all); }));
         }
@@ -2142,12 +2224,17 @@ sealed partial class PlayerWindow : Window
         return items;
     }
 
+    /* источник и место, где играют плейлисты Яндекса, связаны: выбрали «этот плеер» — плейлисты играют в плеере,
+       Станцию — на Станции; и наоборот, «В плеере» / «На Станции» у плейлиста меняют источник */
     void Choose(string value)
     {
         Sources.Choice = value;
         Library.Source = value;
+        if (value == Sources.Own) Library.Target = "here";
+        else if (value == Sources.StationOnly) Library.Target = "station";
         Library.Save();
         Refresh();
+        if (view.StartsWith("ym:")) FillActions();
     }
 
     static string SourceLabel()
