@@ -9,11 +9,18 @@ using System.Windows;
 
 sealed partial class PlayerWindow
 {
+    public Action UpdateRequested;   // виджет сообщил, что вышла новая версия плеера
+
     // из фонового потока. Ответ: ok — делаем; ask — нужно подтверждение в окне плеера; иначе — ошибка
     public string Remote(string line)
     {
         line = (line ?? "").Trim();
         if (line == "volume?") return Library.Volume.ToString("0.###", CultureInfo.InvariantCulture);
+        if (line == "update")
+        {
+            Dispatcher.BeginInvoke(new Action(() => { Action u = UpdateRequested; if (u != null) u(); }));
+            return "ok";
+        }
         Match m = Regex.Match(line, @"^volume (0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$");
         if (m.Success)
         {

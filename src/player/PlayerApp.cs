@@ -53,6 +53,7 @@ static class PlayerApp
             Engine.Init(app.Dispatcher);
             PlayerWindow w = new PlayerWindow();
             w.Resume();   // где остановились в прошлый раз — на паузе
+            if (updated) Engine.TakeHandoff();   // после обновления — ровно то, что играло, и играет дальше
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
             try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); }
@@ -181,14 +182,18 @@ static class PlayerApp
             });
         };
         w.CheckUpdates = () => check(true);
-        DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        /* виджет увидел новую версию — проверяем сейчас, не дожидаясь своих шести часов */
+        w.UpdateRequested = () => { if (AutoUpdate && file == null) { next = DateTime.UtcNow; } };
+        DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (s, e) =>
         {
             if (file != null)
             {
                 if (!byHand && !AutoUpdate) { file = null; Updater.End(); return; }
-                /* музыку на полуслове не обрываем и пока в окне работают — не перезапускаемся */
-                if (!byHand && (Engine.Playing || w.IsActive || Downloads.Busy)) return;   // и не посреди скачивания
+                /* пока в окне работают и посреди скачивания — не перезапускаемся. Играет музыка — ждём стыка
+                   треков: новая версия продолжит тот же трек с того же места */
+                bool seam = Engine.Playing && (DateTime.UtcNow - Engine.StartedAt).TotalSeconds < 2.5;
+                if (!byHand && (w.IsActive || Downloads.Busy || (Engine.Playing && !seam))) return;
                 byte[] data = file;
                 file = null;
                 Install(app, w, self, found, data);
@@ -206,8 +211,11 @@ static class PlayerApp
         try
         {
             Updater.Replace(data, self, release.Version);
+            Engine.Remember();
+            Library.Save();
+            Engine.SaveHandoff();
             try { Process.Start(self, "--updated " + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " " + State(w)); }
-            catch { Updater.Restore(self); throw; }
+            catch { Updater.Restore(self); Engine.TakeHandoff(); throw; }
             Station.Log("плеер: поставлена версия " + release.Version);
             app.Shutdown();
         }

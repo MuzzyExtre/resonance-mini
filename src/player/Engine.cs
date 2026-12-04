@@ -10,7 +10,7 @@ using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Streams;
 
-static class Engine
+static partial class Engine
 {
     public const string Id = Sources.Own;        // имя этого источника
     public const string Name = "Плеер Resonance";
@@ -192,9 +192,12 @@ static class Engine
 
     static int opening;   // какой трек открываем сейчас — ссылка на трек Яндекса приходит не сразу
 
+    public static DateTime StartedAt;   // когда начался текущий трек — обновляться удобнее всего на стыке треков
+
     static void Start(Song s, bool play)
     {
         current = s; wants = play; art = null; artKey = ""; artRef = null;
+        StartedAt = DateTime.UtcNow;
         if (play) startAt = 0;
         int mine = ++opening;
         if (s.Local)

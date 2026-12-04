@@ -272,8 +272,12 @@ static class App
                 string error = null;
                 Version player = null;
                 /* плеер рядом обновляем вместе с виджетом (если он закрыт; открытый обновится сам) */
-                try { player = Updater.Sibling(PlayerExe, Path.Combine(Path.GetDirectoryName(self), PlayerExe)); }
+                bool open = false;
+                try { player = Updater.Sibling(PlayerExe, Path.Combine(Path.GetDirectoryName(self), PlayerExe), out open); }
                 catch (Exception e) { Station.Log("обновление плеера: " + e.Message); }
+                /* плеер открыт и старее релиза — просим его обновиться: он поставит новую версию на стыке треков
+                   и продолжит с того же места */
+                if (open) Station.Log("обновление: плеер открыт, прошу его обновиться — " + (PlayerLink.Send("update", 800) ?? "не ответил"));
                 if (player != null) Station.Log("обновление: плеер обновлён до версии " + player);
                 try
                 {

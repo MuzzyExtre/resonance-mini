@@ -65,16 +65,18 @@ static class Updater
 
     /* программа рядом (плеер возле виджета): если её файл старее последнего релиза и она сейчас закрыта —
        ставим новую. Открытая обновится сама. Вернёт поставленную версию или null */
-    public static Version Sibling(string asset, string exe)
+    public static Version Sibling(string asset, string exe, out bool running)
     {
+        running = false;
         if (!File.Exists(exe)) return null;
         Release r = Parse(Encoding.UTF8.GetString(Get(Latest, "application/vnd.github+json", 2 << 20)), asset);
         if (r == null) return null;
         FileVersionInfo info = FileVersionInfo.GetVersionInfo(exe);
         if (new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) >= r.Version) return null;
-        if (Running(exe)) return null;
+        /* открытый плеер обновляется сам — его об этом просят (см. виджет) */
+        if (Running(exe)) { running = true; return null; }
         byte[] data = Download(r);
-        if (Running(exe)) return null;
+        if (Running(exe)) { running = true; return null; }
         Replace(data, exe, r.Version);
         CleanUp(exe);
         return r.Version;
