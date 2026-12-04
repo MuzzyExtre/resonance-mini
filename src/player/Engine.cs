@@ -92,10 +92,76 @@ static class Engine
         }
     }
 
+    // ---------- волна (неофициально): бесконечный поток Яндекса, догружается сам ----------
+    static string wave = "", waveBatch = "";
+    static bool waveBusy;
+    public static string Wave { get { return wave; } }   // "" — играет обычный список
+
+    public static void PlayWave(string station)
+    {
+        if (!Station.IsWave(station)) return;
+        int mine = ++waveTicket;
+        Task.Run(() =>
+        {
+            string batch;
+            List<Song> got = null;
+            try { got = Station.WaveTracks(station, null, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; }
+            ui.BeginInvoke(new Action(() =>
+            {
+                if (mine != waveTicket) return;
+                if (got == null || got.Count == 0) { Action<string> p = Problem; if (p != null) p("Яндекс Музыка не дала волну — попробуйте ещё раз"); return; }
+                context.Clear();
+                context.AddRange(got);
+                wave = station; waveBatch = batch;
+                order = new List<int>();
+                for (int i = 0; i < context.Count; i++) order.Add(i);
+                at = 0; failures = 0;
+                upNext.Clear();
+                Context = "";
+                string st = wave, bt = waveBatch;
+                Task.Run(() => Station.WaveFeedback(st, bt, "radioStarted", null, 0));
+                Start(context[0]);
+            }));
+        });
+    }
+    static int waveTicket;
+
+    // следующая пачка волны; then — сразу включить следующий трек, когда придёт
+    static void MoreWave(bool then)
+    {
+        if (waveBusy || wave.Length == 0) return;
+        waveBusy = true;
+        string station = wave, after = context.Count > 0 ? context[context.Count - 1].Id : "";
+        Task.Run(() =>
+        {
+            string batch;
+            List<Song> got = null;
+            try { got = Station.WaveTracks(station, after, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; }
+            ui.BeginInvoke(new Action(() =>
+            {
+                waveBusy = false;
+                if (station != wave || got == null) return;
+                HashSet<string> seen = new HashSet<string>();
+                foreach (Song s in context) seen.Add(s.Key);
+                foreach (Song s in got) if (seen.Add(s.Key)) { context.Add(s); order.Add(context.Count - 1); }
+                if (batch.Length > 0) waveBatch = batch;
+                if (then && at + 1 < order.Count) { at++; Start(context[order[at]]); }
+            }));
+        });
+    }
+
+    static void WaveSays(string type, Song s, double played)
+    {
+        if (wave.Length == 0 || s == null || s.Local) return;
+        string st = wave, bt = waveBatch;
+        Task.Run(() => Station.WaveFeedback(st, bt, type, s, played));
+    }
+
     // начать с трека index списка songs
     public static void Play(IList<Song> songs, int index)
     {
         if (songs == null || index < 0 || index >= songs.Count) return;
+        wave = ""; waveTicket++;
         context.Clear();
         context.AddRange(songs);
         BuildOrder(index);
@@ -107,7 +173,7 @@ static class Engine
     {
         order = new List<int>();
         for (int i = 0; i < context.Count; i++) order.Add(i);
-        if (!Library.Shuffle) { at = first; return; }
+        if (!Library.Shuffle || wave.Length > 0) { at = first; return; }
         /* выбранный трек — первым, остальные вперемешку */
         order[0] = first; order[first] = 0;
         for (int i = order.Count - 1; i > 1; i--)
@@ -161,6 +227,11 @@ static class Engine
         Publish();
         LoadArt(s);
         if (play) Sources.Follow(Id);
+        if (wave.Length > 0)
+        {
+            WaveSays("trackStarted", s, 0);
+            if (at >= order.Count - 2) MoreWave(false);   // заранее, чтобы следующий был под рукой
+        }
         Raise();
     }
 
@@ -223,6 +294,7 @@ static class Engine
 
     public static void Next(bool byHand)
     {
+        if (current != null && player != null) WaveSays(byHand ? "skip" : "trackFinished", current, player.PlaybackSession.Position.TotalSeconds);
         if (upNext.Count > 0)
         {
             Song s = upNext[0];
@@ -231,6 +303,7 @@ static class Engine
             return;
         }
         if (order.Count == 0) return;
+        if (wave.Length > 0 && at + 1 >= order.Count) { MoreWave(true); return; }   // волна не кончается
         if (at + 1 < order.Count) at++;
         else if (Library.Repeat == 1 || byHand) { if (Library.Shuffle) BuildOrder(random.Next(context.Count)); else at = 0; }
         else
@@ -397,7 +470,7 @@ static class Engine
         double dur = s.NaturalDuration.TotalSeconds > 0 ? s.NaturalDuration.TotalSeconds : current.Duration;
         Snapshot snap = new Snapshot
         {
-            Source = Id, Phase = "connected", Name = Name, HasTrack = true, Playing = wants, Id = current.Local ? "player:" + current.Location : current.Id,
+            Source = Id, Phase = "connected", Name = wave.Length > 0 ? "Волна" : Name, HasTrack = true, Playing = wants, Id = current.Local ? "player:" + current.Location : current.Id,
             Title = current.Title, Artist = current.Artist.Length > 0 ? current.Artist : "Неизвестный исполнитель", Cover = artKey,
             Duration = dur, Progress = s.Position.TotalSeconds, Volume = Library.Volume, HasNext = true, HasPrev = true
         };

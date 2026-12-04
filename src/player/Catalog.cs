@@ -8,6 +8,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
+sealed class WaveItem { public string Id = "", Title = "", Image = "", Color = ""; }
+sealed class WaveGroup { public string Title = ""; public List<WaveItem> Items = new List<WaveItem>(); }
+
 sealed class YmList
 {
     public string Kind = "", Title = "", Cover = "";
@@ -97,6 +100,70 @@ static partial class Station
         using (MD5 md5 = MD5.Create())
             sign = BitConverter.ToString(md5.ComputeHash(Encoding.UTF8.GetBytes(StreamSalt + path.Substring(1) + s))).Replace("-", "").ToLowerInvariant();
         return "https://" + host + "/get-mp3/" + sign + "/" + ts + path;
+    }
+
+    /* НЕОФИЦИАЛЬНО: «радио» Яндекса — то, из чего приложение берёт «Мою волну» (user:onyourwave) и волну по
+       треку (track:номер). Каждый раз — следующая пачка треков; after — последний сыгранный, чтобы поток шёл дальше */
+    public static bool IsWave(string station) { return Regex.IsMatch(station ?? "", "^[a-z][a-z-]{0,30}:[A-Za-z0-9_.-]{1,60}$"); }
+
+    /* подборки волн, как в приложении: «топ», «по языку», «по жанру», «под настроение», «под занятие»,
+       «по характеру». Список ведёт Яндекс — меняется у него, меняется и здесь */
+    public static List<WaveGroup> WaveGroups()
+    {
+        List<WaveGroup> res = new List<WaveGroup>();
+        IList waves = Get(Api(MusicApi + "/landing-blocks/waves"), "waves") as IList;
+        if (waves == null) return res;
+        foreach (object o in waves)
+        {
+            Dictionary<string, object> w = Obj(o);
+            IList items = Get(w, "items") as IList;
+            if (w == null || items == null) continue;
+            WaveGroup g = new WaveGroup { Title = Str(w, "title") };
+            foreach (object i in items)
+            {
+                Dictionary<string, object> d = Obj(i);
+                string id = Str(d, "stationId");
+                if (!IsWave(id)) continue;
+                string image = Str(d, "compactImageUrl");
+                g.Items.Add(new WaveItem { Id = id, Title = Str(d, "title"), Image = IsCover(image) ? image : "", Color = Str(Obj(Get(d, "colors")), "average") });
+            }
+            if (g.Items.Count > 0) res.Add(g);
+        }
+        return res;
+    }
+
+    public static List<Song> WaveTracks(string station, string after, out string batch)
+    {
+        batch = "";
+        List<Song> res = new List<Song>();
+        if (!IsWave(station)) return res;
+        string url = MusicApi + "/rotor/station/" + station + "/tracks?settings2=true";
+        if (Regex.IsMatch(after ?? "", "^[0-9]{1,12}$")) url += "&queue=" + after;
+        Dictionary<string, object> r = Obj(Get(Api(url), "result"));
+        batch = Str(r, "batchId");
+        IList seq = Get(r, "sequence") as IList;
+        if (seq != null)
+            foreach (object o in seq)
+            {
+                Dictionary<string, object> t = Obj(Get(Obj(o), "track"));
+                if (t != null) res.Add(YmSong(t));
+            }
+        return res;
+    }
+
+    // волна учится на том, что вы слушаете: начали трек, дослушали, пропустили
+    public static void WaveFeedback(string station, string batch, string type, Song s, double played)
+    {
+        if (!IsWave(station) || !Regex.IsMatch(batch ?? "", "^[A-Za-z0-9._-]{0,80}$")) return;
+        StringBuilder b = new StringBuilder("{\"type\":\"" + type + "\",\"timestamp\":\"" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture) + "\",\"from\":\"resonance-player\"");
+        if (s != null && Regex.IsMatch(s.Id, "^[0-9]{1,12}$"))
+        {
+            b.Append(",\"trackId\":\"" + s.Id + (Regex.IsMatch(s.AlbumId, "^[0-9]{1,12}$") ? ":" + s.AlbumId : "") + "\"");
+            if (type != "trackStarted") b.Append(",\"totalPlayedSeconds\":" + Math.Max(0, played).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        b.Append("}");
+        try { Api("POST", MusicApi + "/rotor/station/" + station + "/feedback" + (batch.Length > 0 ? "?batch-id=" + batch : ""), b.ToString(), "application/json"); }
+        catch (Exception e) { Report("волна: " + e.Message); }
     }
 
     static string Tag(string xml, string name)

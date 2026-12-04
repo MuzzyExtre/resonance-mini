@@ -299,7 +299,8 @@ static partial class Station
 
     // запрос к API колонок и Музыки: при отказе токен Музыки обновляется из основного
     static Dictionary<string, object> Api(string url) { return Api("GET", url, null); }
-    static Dictionary<string, object> Api(string method, string url, string form)
+    static Dictionary<string, object> Api(string method, string url, string form) { return Api(method, url, form, "application/x-www-form-urlencoded"); }
+    static Dictionary<string, object> Api(string method, string url, string form, string type)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -316,7 +317,7 @@ static partial class Station
             h["Authorization"] = "OAuth " + m;
             if (url.StartsWith(MusicApi)) h["X-Yandex-Music-Client"] = "YandexMusicAndroid/24023621";
             int st;
-            string body = Http(method, url, form, form != null ? "application/x-www-form-urlencoded" : null, null, h, out st);
+            string body = Http(method, url, form, form != null ? type : null, null, h, out st);
             if (st == 200) return Parse(body);
             if (st == 401 || st == 403) { lock (sync) musicToken = null; continue; }
             throw new Exception("Яндекс ответил " + st);

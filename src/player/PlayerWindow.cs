@@ -305,6 +305,7 @@ sealed partial class PlayerWindow : Window
     List<YmList> ym = new List<YmList>();
     readonly Dictionary<string, List<Song>> ymSongs = new Dictionary<string, List<Song>>();
     bool ymLoading, ymFailed, listLoading, listFailed, logged, instant, topShown;
+    double topBackTarget = -1;
     int ticket;
     string barCover = "", headCover = "", footKey = "", stationKey = "", nextKey = "";
     Action headPlay;                          // большая кнопка «играть» в шапке раздела
@@ -862,7 +863,14 @@ sealed partial class PlayerWindow : Window
     {
         Grid bar = new Grid { Height = 58, VerticalAlignment = VerticalAlignment.Top };
         topTint = new SolidColorBrush(Color.FromRgb(0x1D, 0x2F, 0x5E));
-        topBack = new Border { Background = topTint, Opacity = 0, CornerRadius = new CornerRadius(20, 20, 0, 0), IsHitTestVisible = false };
+        topBack = new Border { Background = topTint, Opacity = 0, CornerRadius = new CornerRadius(20, 20, 0, 0), IsHitTestVisible = false, Margin = new Thickness(0, 0, 0, -26) };
+        // снизу полоса не обрывается линией, а растворяется
+        LinearGradientBrush soft = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        soft.GradientStops.Add(new GradientStop(Colors.Black, 0));
+        soft.GradientStops.Add(new GradientStop(Colors.Black, 0.55));
+        soft.GradientStops.Add(new GradientStop(Color.FromArgb(0x70, 0, 0, 0), 0.78));
+        soft.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+        topBack.OpacityMask = soft;
         bar.Children.Add(topBack);
         Grid row = new Grid { Margin = new Thickness(20, 0, 16, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -891,14 +899,35 @@ sealed partial class PlayerWindow : Window
 
     void OnScroll(double offset)
     {
-        topBack.Opacity = Math.Max(0, Math.Min(1, (offset - 40) / 140));
-        bool show = offset > 240 && headPlay != null;
+        /* полоса проступает, только когда шапка почти уехала (кнопка «играть» уходит под неё),
+           и не прыгает за колесом мыши, а плавно догоняет нужную прозрачность */
+        double back = Math.Round(Math.Max(0, Math.Min(1, (offset - 150) / 110)), 2);
+        if (back != topBackTarget)
+        {
+            topBackTarget = back;
+            if (instant) { topBack.BeginAnimation(UIElement.OpacityProperty, null); topBack.Opacity = back; }
+            else topBack.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(back, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
+        bool show = offset > 230 && headPlay != null;
         if (show == topShown) return;
         topShown = show;
         topName.IsHitTestVisible = show;
-        topName.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (instant) topName.Opacity = show ? 1 : 0;
-        else Ui.Fade(topName, show ? 1 : 0, 160);
+        if (show) topName.Visibility = Visibility.Visible;
+        TranslateTransform slide = topName.RenderTransform as TranslateTransform;
+        if (slide == null) topName.RenderTransform = slide = new TranslateTransform();
+        if (instant)
+        {
+            topName.BeginAnimation(UIElement.OpacityProperty, null);
+            topName.Opacity = show ? 1 : 0;
+            if (!show) topName.Visibility = Visibility.Collapsed;
+            return;
+        }
+        // название с кнопкой мягко выезжают сверху и так же уходят
+        IEasingFunction ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(show ? -10 : 0, show ? 0 : -6, TimeSpan.FromMilliseconds(show ? 320 : 200)) { EasingFunction = ease });
+        DoubleAnimation fade = new DoubleAnimation(show ? 1 : 0, TimeSpan.FromMilliseconds(show ? 300 : 180)) { EasingFunction = ease };
+        if (!show) fade.Completed += (s, e) => { if (!topShown) topName.Visibility = Visibility.Collapsed; };
+        topName.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 
     void ScrollTop()
@@ -1491,7 +1520,7 @@ sealed partial class PlayerWindow : Window
             string kind = view.Substring(3);
             headPlay = () => OnTarget(kind);
             actions.Children.Add(BigPlay(headPlay));
-            bool canHere = Library.YmHere && kind != "wave", speaker = Station.Snap().Phase == "connected";
+            bool canHere = Library.YmHere, speaker = Station.Snap().Phase == "connected";
             if (canHere || speaker)
             {
                 string aim = Aim(kind);
@@ -1578,9 +1607,115 @@ sealed partial class PlayerWindow : Window
         return p;
     }
 
+    // ---------- волны из приложения Яндекса: плитки по подборкам ----------
+    List<WaveGroup> waveGroups;
+    DateTime wavesAt = DateTime.MinValue;
+    bool wavesLoading;
+    static readonly Dictionary<string, BitmapImage> waveArt = new Dictionary<string, BitmapImage>();
+
+    void LoadWaves()
+    {
+        if (wavesLoading || !Station.LoggedIn) return;
+        wavesLoading = true;
+        Task.Run(() =>
+        {
+            List<WaveGroup> got = null;
+            try { got = Station.WaveGroups(); } catch (Exception e) { Station.Log("плеер: волны — " + e.Message); }
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                wavesLoading = false;
+                if (got != null && got.Count > 0) { waveGroups = got; wavesAt = DateTime.UtcNow; }
+                if (view == "ym:wave") LoadView();
+            }));
+        });
+    }
+
     UIElement WavePage()
     {
+        StackPanel page = new StackPanel();
+        page.Children.Add(WaveNote());
+        if (!Station.LoggedIn) return page;
+        /* список ведёт Яндекс: открыли раздел — и, если он старше получаса, берём свежий */
+        if (waveGroups == null || (DateTime.UtcNow - wavesAt).TotalMinutes > 30) LoadWaves();
+        if (waveGroups == null) { page.Children.Add(Paragraph(wavesLoading ? "Загружаю волны…" : "Волны не загрузились — откройте раздел ещё раз.")); return page; }
+        foreach (WaveGroup g in waveGroups)
+        {
+            TextBlock head = Ui.Label(char.ToUpper(g.Title[0]) + g.Title.Substring(1), 18, Ui.White, FontWeights.Bold, Ui.Display);
+            head.Margin = new Thickness(0, 14, 0, 12);
+            page.Children.Add(head);
+            WrapPanel tiles = new WrapPanel();
+            foreach (WaveItem w in g.Items) tiles.Children.Add(WaveTile(w));
+            page.Children.Add(tiles);
+        }
+        return page;
+    }
+
+    UIElement WaveTile(WaveItem w)
+    {
+        Color c = Color.FromRgb(0x3A, 0x3D, 0x4A);
+        try { c = (Color)ColorConverter.ConvertFromString(w.Color); } catch { }
+        bool on = Engine.Wave == w.Id;
+        StackPanel p = new StackPanel { Width = 128, Margin = new Thickness(0, 0, 14, 16), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        Grid art = new Grid { Width = 128, Height = 128 };
+        art.Children.Add(new Border { CornerRadius = new CornerRadius(20), Background = new SolidColorBrush(c) });
+        Rectangle pic = new Rectangle { RadiusX = 20, RadiusY = 20 };
+        art.Children.Add(pic);
+        if (on) art.Children.Add(new Border { CornerRadius = new CornerRadius(20), BorderBrush = Brushes.White, BorderThickness = new Thickness(2.5) });
+        art.Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 0, Opacity = on ? 0.9 : 0.45, Color = c };
+        p.Children.Add(art);
+        TextBlock t = Ui.Label(w.Title, 13.5, Ui.White, on ? FontWeights.Bold : FontWeights.SemiBold, Ui.Text);
+        t.TextWrapping = TextWrapping.Wrap;
+        t.MaxHeight = 40;
+        t.Margin = new Thickness(2, 8, 2, 0);
+        p.Children.Add(t);
+        if (w.Image.Length > 0)
+        {
+            BitmapImage known;
+            lock (waveArt) waveArt.TryGetValue(w.Image, out known);
+            if (known != null) pic.Fill = new ImageBrush(known) { Stretch = Stretch.UniformToFill };
+            else
+            {
+                string uri = w.Image;
+                Task.Run(() =>
+                {
+                    BitmapImage img = null;
+                    try { img = Thumbs.Decode(Station.Picture(uri, "200x200"), 256); } catch { }
+                    if (img == null) return;
+                    lock (waveArt) waveArt[uri] = img;
+                    Dispatcher.BeginInvoke(new Action(() => pic.Fill = new ImageBrush(img) { Stretch = Stretch.UniformToFill }));
+                });
+            }
+        }
+        p.MouseEnter += (s, e) => p.Opacity = 0.85;
+        p.MouseLeave += (s, e) => p.Opacity = 1;
+        p.MouseLeftButtonUp += (s, e) => PlayWaveTile(w);
+        return p;
+    }
+
+    void PlayWaveTile(WaveItem w)
+    {
+        if (!Library.YmHere) { ToggleYmHere(); if (!Library.YmHere) return; }
+        Engine.PlayWave(w.Id);
+        Toast("Включаю волну «" + w.Title + "»", true);
+        Dispatcher.BeginInvoke(new Action(() => { if (view == "ym:wave") KeepPage(LoadView); }), DispatcherPriority.Background);
+    }
+
+    // перестроили страницу — остаёмся на том же месте прокрутки
+    void KeepPage(Action change)
+    {
+        double at = page.VerticalOffset;
+        change();
+        page.UpdateLayout();
+        page.ScrollToVerticalOffset(at);
+    }
+
+    UIElement WaveNote()
+    {
         bool speaker = Station.Snap().Phase == "connected";
+        if (Library.YmHere && Station.LoggedIn)
+            return Paragraph("Волны играют прямо в плеере и не кончаются: плеер сам догружает треки и сообщает Яндексу, что вы пропустили и что дослушали. Ниже — волны из приложения Яндекса; волну по любому треку — правой кнопкой по нему.");
+        if (Station.LoggedIn)
+            return Paragraph("Нажмите на волну ниже — она заиграет прямо в плеере (для этого включится «Играть Яндекс Музыку в плеере»). Или включите «Мою волну» кнопкой выше.");
         return Paragraph(speaker
             ? "Волна включится на Станции или в приложении «Яндекс Музыка» — где именно, выберите выше. Что играет, видно внизу окна и справа, и управлять можно отсюда."
             : Quick.App != null ? "Когда волна заиграет в приложении, она появится внизу окна и справа — управлять ей можно прямо отсюда: пауза, перемотка, лайки и громкость."
@@ -1655,7 +1790,7 @@ sealed partial class PlayerWindow : Window
     static string Aim(string kind)
     {
         string t = Library.Target;
-        if (t == "here" && (!Library.YmHere || !Station.LoggedIn || kind == "wave")) t = "app";
+        if (t == "here" && (!Library.YmHere || !Station.LoggedIn)) t = "app";
         if (t == "station" && Station.Snap().Phase != "connected") t = "app";
         return t;
     }
@@ -1665,7 +1800,8 @@ sealed partial class PlayerWindow : Window
     void OnTarget(string kind)
     {
         string aim = Aim(kind);
-        if (aim == "here") PlayAll(false);
+        if (aim == "here" && kind == "wave") { Engine.PlayWave("user:onyourwave"); Toast("Включаю «Мою волну»", true); }
+        else if (aim == "here") PlayAll(false);
         else if (aim == "station") OnSpeaker(kind);
         else OnComputer(kind);
     }
@@ -2104,6 +2240,11 @@ sealed partial class PlayerWindow : Window
         }
         items.Children.Add(Item(liked ? "Убрать из «Мне нравится»" : "Добавить в «Мне нравится»", () => Rate(true), true));
         items.Children.Add(Item(disliked ? "Снять дизлайк" : "Не нравится", () => Rate(false), true));
+        if (Library.YmHere && System.Text.RegularExpressions.Regex.IsMatch(now.Id, "^[0-9]{1,12}$"))
+        {
+            string id = now.Id, title = now.Title;
+            items.Children.Add(Item("Волна по этому треку", () => { Engine.PlayWave("track:" + id); Toast("Включаю волну по треку «" + title + "»", true); }, true));
+        }
         items.Children.Add(Rule());
         AddShare(items);
         items.Children.Add(Item("Открыть в Яндекс Музыке", OpenTrack, true));
@@ -2144,6 +2285,7 @@ sealed partial class PlayerWindow : Window
             if (Library.YmHere && s.Available)
             {
                 items.Children.Add(Item("Слушать в плеере", () => { List<Song> here = new List<Song>(); foreach (SongRow x in rows) if (x.Song.Available) here.Add(x.Song); Engine.Context = ""; Engine.Play(here, Math.Max(0, here.IndexOf(s))); }, true));
+                items.Children.Add(Item("Волна по треку", () => { Engine.PlayWave("track:" + s.Id); Toast("Включаю волну по треку «" + s.Title + "»", true); }, true));
                 items.Children.Add(Item("Играть следующим", () => { Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
                 items.Children.Add(Item("Добавить в очередь", () => { Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
                 items.Children.Add(Rule());
@@ -2806,7 +2948,7 @@ sealed partial class PlayerWindow : Window
     {
         instant = true;
         string[] parts = spec.Split('+');
-        int width = 1280, height = 800, n;
+        int width = 1280, height = 800, n, scroll = 0;
         bool sample = false, speaker = false, words = false;
         string menuKind = null;
         for (int i = 1; i < parts.Length; i++)
@@ -2819,6 +2961,7 @@ sealed partial class PlayerWindow : Window
             else if (p.StartsWith("menu:")) menuKind = p.Substring(5);
             else if (p.StartsWith("w") && int.TryParse(p.Substring(1), out n)) width = n;
             else if (p.StartsWith("h") && int.TryParse(p.Substring(1), out n)) height = n;
+            else if (p.StartsWith("y") && int.TryParse(p.Substring(1), out n)) scroll = n;
         }
         if (sample) { Snapshot fake = Sample(speaker); snapper = () => fake; }
         if (parts[0].StartsWith("search:"))
@@ -2856,6 +2999,11 @@ sealed partial class PlayerWindow : Window
         stage.Arrange(new Rect(0, 0, width, height));
         stage.UpdateLayout();
         for (int i = 0; i < (words ? 12 : 4); i++) { Wait(500); Refresh(); stage.UpdateLayout(); }
+        if (scroll > 0)
+        {
+            ScrollViewer v = list.Visibility == Visibility.Visible ? Inner<ScrollViewer>(list) : page;
+            if (v != null) { v.ScrollToVerticalOffset(scroll); stage.UpdateLayout(); Wait(300); OnScroll(scroll); stage.UpdateLayout(); }
+        }
         Save(stage, width, height, 1, file);
     }
 
