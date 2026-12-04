@@ -63,6 +63,37 @@ static class Updater
         finally { try { if (File.Exists(fresh)) File.Delete(fresh); } catch { } }
     }
 
+    /* программа рядом (плеер возле виджета): если её файл старее последнего релиза и она сейчас закрыта —
+       ставим новую. Открытая обновится сама. Вернёт поставленную версию или null */
+    public static Version Sibling(string asset, string exe)
+    {
+        if (!File.Exists(exe)) return null;
+        Release r = Parse(Encoding.UTF8.GetString(Get(Latest, "application/vnd.github+json", 2 << 20)), asset);
+        if (r == null) return null;
+        FileVersionInfo info = FileVersionInfo.GetVersionInfo(exe);
+        if (new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) >= r.Version) return null;
+        if (Running(exe)) return null;
+        byte[] data = Download(r);
+        if (Running(exe)) return null;
+        Replace(data, exe, r.Version);
+        CleanUp(exe);
+        return r.Version;
+    }
+
+    static bool Running(string exe)
+    {
+        string full = Path.GetFullPath(exe);
+        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
+        {
+            using (p)
+            {
+                try { if (string.Equals(Path.GetFullPath(p.MainModule.FileName), full, StringComparison.OrdinalIgnoreCase)) return true; }
+                catch { return true; }   // не узнали, чей это процесс, — лучше не трогать
+            }
+        }
+        return false;
+    }
+
     static void CheckVersion(string file, Version expected)
     {
         FileVersionInfo info = FileVersionInfo.GetVersionInfo(file);

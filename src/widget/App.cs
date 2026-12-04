@@ -251,6 +251,11 @@ static class App
                 Release found = null;
                 byte[] file = null;
                 string error = null;
+                Version player = null;
+                /* плеер рядом обновляем вместе с виджетом (если он закрыт; открытый обновится сам) */
+                try { player = Updater.Sibling(PlayerExe, Path.Combine(Path.GetDirectoryName(self), PlayerExe)); }
+                catch (Exception e) { Station.Log("обновление плеера: " + e.Message); }
+                if (player != null) Station.Log("обновление: плеер обновлён до версии " + player);
                 try
                 {
                     found = Updater.Check();
@@ -262,7 +267,7 @@ static class App
                     if (file == null)
                     {
                         Updater.End();
-                        if (byHand) w.Notify(error != null ? "Не удалось проверить обновления" : "У вас последняя версия", error == null);
+                        if (byHand) w.Notify(error != null ? "Не удалось проверить обновления" : player != null ? "Плеер обновлён до версии " + player.ToString(3) : "У вас последняя версия", error == null);
                         return;
                     }
                     /* пока пользуются виджетом, не перезапускаемся; выключили автообновление — не ставим */
