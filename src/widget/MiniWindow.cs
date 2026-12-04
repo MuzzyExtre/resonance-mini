@@ -100,6 +100,17 @@ sealed partial class MiniWindow : Window
     public bool Clear { get { return clear; } }
     public double Glow { get { return glow; } }
     public double Corner { get { return radius; } }
+
+    /* лайк и дизлайк: show — всегда, hide — никогда, hover — только пока мышь на кнопках управления */
+    string rates = "show";
+    bool controlsHover, dislikeShown = true;
+    public string Rates
+    {
+        get { return rates; }
+        set { rates = value == "hide" || value == "hover" ? value : "show"; ShowRate(last); if (bar != null) ApplyBar(false, last); }
+    }
+
+    void SetRates(string mode) { Rates = mode; Saved(); }
     public Action Hidden, Quit, Moved;
     public Func<bool> GetAutostart, GetAutoUpdate;
     public Action<bool> SetAutoUpdate;
@@ -238,7 +249,9 @@ sealed partial class MiniWindow : Window
         Ui.Tip(more, "Меню");
         foreach (IconButton b in new[] { like, dislike, share, sound, more }) { b.Opacity = 0; actions.Children.Add(b); }
         rail.Children.Add(actions);
-        controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 2, 0) };
+        controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 2, 0), Background = Brushes.Transparent };
+        controls.MouseEnter += (s, e) => { controlsHover = true; ShowRate(last); };
+        controls.MouseLeave += (s, e) => { controlsHover = false; ShowRate(last); };
         Grid.SetRow(controls, 2);
         prev = new IconButton(Ui.Prev, 34, 14, false);
         play = new IconButton(Ui.Play, 40, 15, true);
@@ -334,6 +347,7 @@ sealed partial class MiniWindow : Window
         card.MouseLeftButtonDown += (s, e) =>
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
+            if (e.ClickCount == 2) { e.Handled = true; if (OpenPlayer != null) OpenPlayer(); return; }   // двойной щелчок — плеер
             if (taskbar) { DragBar(); if (Moved != null) Moved(); return; }
             dragging = true;
             try { DragMove(); } catch { }
@@ -671,7 +685,7 @@ sealed partial class MiniWindow : Window
             title.FontSize = compact ? 14 : 15;
             artist.FontSize = compact ? 11.5 : 12.5;
             foreach (IconButton b in new[] { like, dislike }) Ui.Show(b, compact || cardHover ? 1 : 0);
-            likeShown = compact || cardHover;
+            likeShown = dislikeShown = compact || cardHover;
         }
 
         int key = (compact ? 1 : 0) | (fixedSize ? 2 : 0) | (flip ? 4 : 0);
@@ -856,19 +870,22 @@ sealed partial class MiniWindow : Window
         Visibility v = can ? Visibility.Visible : Visibility.Collapsed;
         share.Visibility = openIcon.Visibility = v;
         /* в мини-виде место под лайк и дизлайк остаётся и без них, чтобы плей не прыгал */
-        like.Visibility = dislike.Visibility = !can && Compact ? Visibility.Hidden : v;
+        like.Visibility = dislike.Visibility = rates == "hide" ? Visibility.Collapsed : !can && Compact ? Visibility.Hidden : v;
         like.Glyph = liked ? Ui.HeartFill : Ui.Heart;
         like.GlyphBrush = liked ? Ui.Love : Ui.White;
         dislike.GlyphBrush = disliked ? Ui.Love : Ui.White;
         /* в покое из всех значков видно только красное сердце у любимого трека */
-        bool show = Compact || cardHover || (can && liked);
+        bool hover = Compact ? controlsHover : cardHover;
+        bool show = rates == "hover" ? hover : Compact || cardHover || (can && liked);
+        bool showDislike = rates == "hover" ? hover : Compact || cardHover;
         if (show != likeShown) { likeShown = show; Ui.Fade(like, show ? 1 : 0, show ? 150 : 300); }
+        if (showDislike != dislikeShown) { dislikeShown = showDislike; Ui.Fade(dislike, showDislike ? 1 : 0, showDislike ? 150 : 300); }
     }
 
     void Hover(bool on)
     {
         cardHover = on;
-        foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on || (Compact && el == dislike) ? 1 : 0, on ? 150 : 300);
+        foreach (UIElement el in new UIElement[] { share, sound, more, moreLogin, openIcon }) Ui.Fade(el, on ? 1 : 0, on ? 150 : 300);
         ShowRate(last);
     }
 
@@ -1371,6 +1388,10 @@ sealed partial class MiniWindow : Window
         }
         else if (page == "look")
         {
+            items.Children.Add(MenuItem("Лайк и дизлайк: показывать", rates == "show", () => SetRates("show")));
+            items.Children.Add(MenuItem("Лайк и дизлайк: при наведении на кнопки", rates == "hover", () => SetRates("hover")));
+            items.Children.Add(MenuItem("Лайк и дизлайк: скрыть совсем", rates == "hide", () => SetRates("hide")));
+            items.Children.Add(Rule());
             if (taskbar) items.Children.Add(Note("На панели задач фон — сама панель"));
             else
             {
@@ -1605,6 +1626,7 @@ sealed partial class MiniWindow : Window
         if (overlay) DrawReveal();
         foreach (UIElement el in new UIElement[] { dislike, share, sound, more, moreLogin, openIcon }) Ui.Show(el, hover || (Compact && el == dislike) ? 1 : 0);
         Ui.Show(like, Compact || hover || (s.CanRate && s.Liked) ? 1 : 0);
+        if (rates == "hover") { bool h = !Compact && hover; Ui.Show(like, h ? 1 : 0); Ui.Show(dislike, h ? 1 : 0); likeShown = dislikeShown = h; }
         if (cover != null) { SetCover(cover); foreach (UIElement i in new UIElement[] { artA, artB, glowA, glowB }) Ui.Show(i, 1); }
         if (s.HasTrack && s.Duration > 0) { seek.Set(s.Progress / s.Duration); tCur.Text = Time(s.Progress); }
     }

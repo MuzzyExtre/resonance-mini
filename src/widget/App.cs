@@ -25,6 +25,7 @@ sealed class Settings
     public double BarOffset;                      // сдвиг полосы на панели задач
     public string Outside = "classic";            // вид вне панели задач — в него виджет уходит на полный экран
     public string BarScreen = "";                 // на панели какого экрана; "" — основного
+    public string Rates = "show";                 // лайк и дизлайк: show | hover | hide
     public string Source = "";                   // что показывать: "" — само, "station" или приложение-плеер
     public double Scale = 1, Fade, Glow = 70;   // размер виджета, прозрачность фона в покое, радиус свечения обложки
     public double Radius = 20;                  // скругление углов, как в первой версии
@@ -54,6 +55,7 @@ sealed class Settings
                 if (d.ContainsKey("overlay")) s.Overlay = d["overlay"] is bool && (bool)d["overlay"];
                 if (d.ContainsKey("mini")) s.Mini = d["mini"] is bool && (bool)d["mini"];
                 if (d.ContainsKey("source")) s.Source = d["source"] as string ?? "";
+                if (d.ContainsKey("rates")) s.Rates = d["rates"] as string ?? "show";
                 if (d.ContainsKey("scale")) s.Scale = Convert.ToDouble(d["scale"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("fade")) s.Fade = Convert.ToDouble(d["fade"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("glow")) s.Glow = Convert.ToDouble(d["glow"], CultureInfo.InvariantCulture);
@@ -78,6 +80,7 @@ sealed class Settings
         d["barScreen"] = BarScreen;
         d["autoUpdate"] = AutoUpdate;
         d["source"] = Source;
+        d["rates"] = Rates;
         d["scale"] = Math.Round(Scale, 2);
         d["fade"] = Math.Round(Fade, 2);
         d["glow"] = Math.Round(Glow);
@@ -132,6 +135,7 @@ static class App
             w.BarOffset = set.BarOffset;
             w.BarScreen = set.BarScreen;
             w.Outside = set.Outside;
+            w.Rates = set.Rates;
             if (set.Taskbar) w.SetTaskbar(true, false);
             Place(w, set);
 
@@ -147,7 +151,7 @@ static class App
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Rates = w.Rates; set.Save(); };
             /* место пишется на диск сразу после перемещения (через секунду покоя), а не только при выходе:
                так оно не теряется ни при обновлении, ни при выключении компьютера */
             System.Windows.Threading.DispatcherTimer keep = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -373,6 +377,8 @@ static class App
         w.SetLook(args.Length > 4 ? double.Parse(args[4], CultureInfo.InvariantCulture) : 1, 0, args.Length > 5 ? double.Parse(args[5], CultureInfo.InvariantCulture) : 70, 20);
         BitmapSource cover = Picture(args.Length > 3 ? args[3] : null);
         if (full.Contains("+mini")) w.SetMini(true, false);
+        if (full.Contains("+nohearts")) w.Rates = "hide";
+        if (full.Contains("+hearthover")) w.Rates = "hover";
         if (full.Contains("+overlay")) w.SetOverlay(true, false);
         if (full.Contains("+mirror")) w.Mirror();
         w.Preview(s, s.HasTrack ? cover : null, hover);

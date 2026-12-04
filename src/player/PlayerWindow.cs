@@ -545,6 +545,7 @@ sealed partial class PlayerWindow : Window
         g.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         ScrollViewer sv = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Padding = new Thickness(8, 12, 8, 8) };
+        Soften(sv, sv);
         Grid.SetRow(sv, 1);
         g.Children.Add(sv);
         foot = new Border { Margin = new Thickness(8, 6, 8, 8), CornerRadius = new CornerRadius(14), Background = CardBack, Padding = new Thickness(10, 9, 6, 9) };
@@ -738,9 +739,11 @@ sealed partial class PlayerWindow : Window
             if (r.Current) PlayPause(); else PlayRow(r);
         };
         list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s, e) => { if (list.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); }));
+        Soften(list, null);
         main.Children.Add(list);
 
         page = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Visibility = Visibility.Collapsed, Content = pageStack };
+        Soften(page, page);
         page.ScrollChanged += (s, e) => { if (page.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); };
         main.Children.Add(page);
 
@@ -753,6 +756,31 @@ sealed partial class PlayerWindow : Window
         Border plate = Plate(main);
         plate.SizeChanged += (s, e) => { mainWidth = e.NewSize.Width; Squeeze(); };
         return plate;
+    }
+
+    /* прокручиваемое мягко тает у края, за которым ещё что-то есть, — вместо резкой линии обреза.
+       viewer — его прокрутка; null — найти внутри (у списка) */
+    static void Soften(FrameworkElement area, ScrollViewer viewer)
+    {
+        const double Fade = 28;
+        LinearGradientBrush mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        GradientStop top0 = new GradientStop(Colors.Black, 0), top1 = new GradientStop(Colors.Black, 0), low1 = new GradientStop(Colors.Black, 1), low0 = new GradientStop(Colors.Black, 1);
+        mask.GradientStops.Add(top0); mask.GradientStops.Add(top1); mask.GradientStops.Add(low1); mask.GradientStops.Add(low0);
+        area.OpacityMask = mask;
+        Action paint = () =>
+        {
+            ScrollViewer v = viewer ?? Inner<ScrollViewer>(area);
+            double h = area.ActualHeight;
+            if (v == null || h <= Fade * 2) return;
+            double k = Fade / h;
+            bool up = v.VerticalOffset > 1, down = v.VerticalOffset < v.ScrollableHeight - 1;
+            top0.Color = up ? Colors.Transparent : Colors.Black;
+            top1.Offset = k;
+            low1.Offset = 1 - k;
+            low0.Color = down ? Colors.Transparent : Colors.Black;
+        };
+        area.SizeChanged += (s, e) => paint();
+        area.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s, e) => paint()));
     }
 
     PlainItem Plain(object content) { return new PlainItem { Content = content, Style = plainStyle }; }
@@ -1062,6 +1090,7 @@ sealed partial class PlayerWindow : Window
         p.Children.Add(nextCard);
 
         trackScroll = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
+        Soften(trackScroll, trackScroll);
         Grid.SetRow(trackScroll, 1);
         g.Children.Add(trackScroll);
         UIElement words = LyricsView();

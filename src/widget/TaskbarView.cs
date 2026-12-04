@@ -29,6 +29,15 @@ sealed partial class MiniWindow
     ImageBrush barArt;
     TextBlock barNote, barTitle, barArtist;
     IconButton barPrev, barPlay, barNext, barLike, barDislike;
+    bool barButtonsHover;
+
+    // «при наведении»: место под лайк и дизлайк остаётся, сами значки проявляются, когда мышь на кнопках
+    void ShowBarRates()
+    {
+        if (barLike == null) return;
+        bool on = rates != "hover" || barButtonsHover;
+        foreach (IconButton b in new[] { barLike, barDislike }) { b.IsHitTestVisible = on; Ui.Fade(b, on ? 1 : 0, on ? 150 : 300); }
+    }
     DispatcherTimer barWatch;
     bool barLight;                 // светлая панель задач — тёмный текст
 
@@ -182,7 +191,9 @@ sealed partial class MiniWindow
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
 
-        StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent };
+        buttons.MouseEnter += (s, e) => { barButtonsHover = true; ShowBarRates(); };
+        buttons.MouseLeave += (s, e) => { barButtonsHover = false; ShowBarRates(); };
         barPrev = new IconButton(Ui.Prev, 28, 12, false);
         barPlay = new IconButton(Ui.Play, 30, 13, false);
         barNext = new IconButton(Ui.Next, 28, 12, false);
@@ -239,7 +250,8 @@ sealed partial class MiniWindow
         bool fresh = s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5;
         bool loved = can && (fresh ? rateLike : s.Liked), hated = can && (fresh ? rateDislike : s.Disliked);
         liked = loved; disliked = hated;   // по ним Rate решает, поставить оценку или снять
-        barLike.Visibility = barDislike.Visibility = can ? Visibility.Visible : Visibility.Collapsed;
+        barLike.Visibility = barDislike.Visibility = can && rates != "hide" ? Visibility.Visible : Visibility.Collapsed;
+        ShowBarRates();
         barLike.Glyph = loved ? Ui.HeartFill : Ui.Heart;
         if (!track) { barArt.ImageSource = null; barNote.Visibility = Visibility.Visible; }
         PaintBar(loved, hated);
