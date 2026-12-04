@@ -2328,7 +2328,7 @@ sealed partial class PlayerWindow : Window
         {
             CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(-1), UseAeroCaptionButtons = false
         });
-        d.MouseLeftButtonDown += (s, e) => { try { d.DragMove(); } catch { } };
+        d.MouseLeftButtonDown += (s, e) => { if (e.Handled || e.OriginalSource is TextBox) return; try { d.DragMove(); } catch { } };
         d.Resources.Add(typeof(TextBox), Xaml<Style>(BoxStyle));
         d.SourceInitialized += (s, e) =>
         {
@@ -2413,6 +2413,8 @@ sealed partial class PlayerWindow : Window
         if (!primary) { b.BorderBrush = Outline; b.BorderThickness = new Thickness(1); }
         b.MouseEnter += (s, e) => { if (primary) b.Opacity = 0.88; else b.BorderBrush = Ui.Brush(0x80, 255, 255, 255); };
         b.MouseLeave += (s, e) => { b.Opacity = 1; if (!primary) b.BorderBrush = Outline; };
+        /* нажатие «съедаем»: иначе окошко, которое можно таскать мышью, начнёт перетаскиваться и кнопка не сработает */
+        b.MouseLeftButtonDown += (s, e) => e.Handled = true;
         b.MouseLeftButtonUp += (s, e) => { e.Handled = true; act(); };
         return b;
     }
