@@ -6,61 +6,50 @@ using System.Text;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Net;
 using System.Text.RegularExpressions;
 
 sealed class WaveItem { public string Id = "", Title = "", Image = "", Color = ""; }
 sealed class WaveGroup { public string Title = ""; public List<WaveItem> Items = new List<WaveItem>(); }
 
-sealed class YmList
-{
-    public string Kind = "", Title = "", Cover = "";
-    public int Count;
-}
-
 static partial class Station
 {
-    public static bool LoggedIn { get { lock (sync) return xToken != null; } }
-    public static string Login { get { lock (sync) return account; } }
-
-    // плейлисты аккаунта; «Мне нравится» (номер 3) окно показывает отдельно
-    public static List<YmList> YmLists()
-    {
-        IList r = Get(Api(MusicApi + "/users/" + Uid() + "/playlists/list"), "result") as IList;
-        List<YmList> res = new List<YmList>();
-        if (r != null)
-            foreach (object o in r)
-            {
-                Dictionary<string, object> d = Obj(o);
-                YmList l = new YmList { Kind = Str(d, "kind"), Title = Str(d, "title"), Count = (int)Num(d, "trackCount"), Cover = CoverOf(d) };
-                if (Regex.IsMatch(l.Kind, "^[0-9]{1,12}$") && l.Kind != "3") res.Add(l);
-            }
-        return res;
-    }
-
-    static string CoverOf(Dictionary<string, object> d)
-    {
-        Dictionary<string, object> c = Obj(Get(d, "cover"));
-        string u = Str(c, "uri");
-        if (u.Length == 0)
-        {
-            IList items = Get(c, "itemsUri") as IList;
-            if (items != null && items.Count > 0) u = Convert.ToString(items[0]);
-        }
-        return u.Length > 0 ? u : Str(d, "ogImage");
-    }
-
     public static List<Song> YmSongs(string kind)
     {
         if (!Regex.IsMatch(kind ?? "", "^[0-9]{1,12}$")) return new List<Song>();
-        IList tracks = Get(Obj(Get(Api(MusicApi + "/users/" + Uid() + "/playlists/" + kind), "result")), "tracks") as IList;
+        return Songs(Get(Obj(Get(Api(MusicApi + "/users/" + Uid() + "/playlists/" + kind), "result")), "tracks") as IList);
+    }
+
+    // треки по ссылке на Яндекс Музыку: трек, альбом, популярное исполнителя или чужой плейлист
+    public static List<Song> YmLinkSongs(MusicLink link)
+    {
+        if (link == null) return new List<Song>();
+        if (link.Kind == "track") return Songs(Get(Api(MusicApi + "/tracks/" + link.Id), "result") as IList);
+        if (link.Kind == "album")
+        {
+            List<object> all = new List<object>();
+            IList volumes = Get(Obj(Get(Api(MusicApi + "/albums/" + link.Id + "/with-tracks"), "result")), "volumes") as IList;
+            if (volumes != null) foreach (object v in volumes) { IList part = v as IList; if (part != null) foreach (object t in part) all.Add(t); }
+            return Songs(all);
+        }
+        if (link.Kind == "artist") return Songs(Get(Obj(Get(Api(MusicApi + "/artists/" + link.Id + "/tracks?page=0&page-size=100"), "result")), "tracks") as IList);
+        if (link.Uuid.Length > 0) return Songs(Get(Obj(Get(Api(MusicApi + "/playlist/" + link.Uuid + "?rich-tracks=true"), "result")), "tracks") as IList);
+        return Songs(Get(Obj(Get(Api(MusicApi + "/users/" + Uri.EscapeDataString(link.User) + "/playlists/" + link.Id), "result")), "tracks") as IList);
+    }
+
+    // список треков из ответа: целые треки, обёртки {track} или только номера — их подробности берём пачками
+    static List<Song> Songs(IList tracks)
+    {
         List<Song> res = new List<Song>();
         List<string> bare = new List<string>();
         if (tracks != null)
             foreach (object o in tracks)
             {
                 Dictionary<string, object> item = Obj(o), t = Obj(Get(item, "track"));
+                if (t == null && item != null && Get(item, "title") != null) t = item;   // сам трек, без обёртки
                 if (t != null) res.Add(YmSong(t));
-                else if (Str(item, "id").Length > 0) bare.Add(Str(item, "id"));
+                else if (Regex.IsMatch(Str(item, "id"), "^[0-9]{1,12}(:[0-9]{1,12})?$")) bare.Add(Str(item, "id"));
             }
         /* иногда приходят только номера — подробности берём пачками */
         for (int i = 0; i < bare.Count; i += 200)
@@ -100,6 +89,53 @@ static partial class Station
         using (MD5 md5 = MD5.Create())
             sign = BitConverter.ToString(md5.ComputeHash(Encoding.UTF8.GetBytes(StreamSalt + path.Substring(1) + s))).Replace("-", "").ToLowerInvariant();
         return "https://" + host + "/get-mp3/" + sign + "/" + ts + path;
+    }
+
+    // НЕОФИЦИАЛЬНО: сам mp3 трека — для «Скачать». null — трек не дали
+    public static byte[] YmFile(string id)
+    {
+        string url = YmStream(id);
+        if (url == null) return null;
+        /* сервер файлов отвечает переадресацией 308, а .NET Framework сама её не проходит — идём сами,
+           и только по https на адреса Яндекса */
+        for (int hop = 0; hop < 5; hop++)
+        {
+            HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
+            r.UserAgent = UA;
+            r.AllowAutoRedirect = false;
+            r.Timeout = 20000;
+            r.ReadWriteTimeout = 20000;
+            HttpWebResponse resp;
+            try { resp = (HttpWebResponse)r.GetResponse(); }
+            catch (WebException e) { resp = e.Response as HttpWebResponse; if (resp == null) throw; }
+            using (resp)
+            {
+                int code = (int)resp.StatusCode;
+                if (code >= 300 && code < 400)
+                {
+                    string next = resp.Headers["Location"] ?? "";
+                    Uri to;
+                    if (!Uri.TryCreate(new Uri(url), next, out to) || to.Scheme != Uri.UriSchemeHttps || !Regex.IsMatch(to.Host, @"(^|\.)yandex\.(net|ru)$"))
+                        throw new Exception("трек переадресовали на чужой адрес");
+                    url = to.AbsoluteUri;
+                    continue;
+                }
+                if (code != 200) throw new Exception("сервер ответил " + code);
+                using (Stream st = resp.GetResponseStream())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = st.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        ms.Write(buf, 0, n);
+                        if (ms.Length > 60 << 20) throw new Exception("слишком большой файл");
+                    }
+                    return ms.ToArray();
+                }
+            }
+        }
+        throw new Exception("слишком много переадресаций");
     }
 
     /* НЕОФИЦИАЛЬНО: «радио» Яндекса — то, из чего приложение берёт «Мою волну» (user:onyourwave) и волну по
@@ -204,41 +240,9 @@ static partial class Station
         return Download((uri.StartsWith("https://") ? uri : "https://" + uri).Replace("%%", size), 4 << 20);
     }
 
-    // включить на колонке трек (type = track) или свой плейлист (type = playlist, id — его номер).
-    // null — команда отправлена, иначе — что пошло не так
-    public static string YmPlay(string type, string id)
-    {
-        lock (sync) if (phase != "connected") return "Колонка не подключена";
-        try
-        {
-            if (type == "playlist") id = Uid() + ":" + id;
-            Dictionary<string, object> p = new Dictionary<string, object>();
-            p["command"] = "playMusic"; p["type"] = type; p["id"] = id;
-            if (!Send(p)) return "Колонка не ответила";
-            Report("плеер → колонка: " + type + " " + id);
-            return null;
-        }
-        catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
-    }
 }
 
-// адреса Яндекс Музыки и открытие их на компьютере
-static class Ym
+static partial class Ym
 {
     public static string TrackPath(Song s) { return (s.AlbumId.Length > 0 ? "album/" + s.AlbumId + "/" : "") + "track/" + s.Id; }
-    public static string ListPath(string kind) { return Quick.Address(Quick.Liked, Station.Login) == "collection" ? "collection" : "users/" + Station.Login + "/playlists/" + kind; }
-    public static string Url(string path) { return "https://music.yandex.ru/" + path; }
-
-    // в приложении «Яндекс Музыка», а без него — на сайте
-    public static bool Open(string path)
-    {
-        if (!Regex.IsMatch(path ?? "", "^[A-Za-z0-9._@/-]+$")) return false;
-        try
-        {
-            if (Quick.App != null) Process.Start(Quick.App, "\"yandexmusic://" + path + "\"");
-            else Process.Start(Url(path));
-            return true;
-        }
-        catch (Exception e) { Station.Log("плеер: не открылось — " + e.Message); return false; }
-    }
 }

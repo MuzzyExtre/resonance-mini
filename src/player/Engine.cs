@@ -202,6 +202,16 @@ static class Engine
             }
             catch (Exception e) { Failed(e.Message); return; }
         }
+        else if (Downloads.Find(s.Id) != null)
+        {
+            /* скачанный трек Яндекса — из файла, без сети. Лайки и волна по-прежнему знают его номер */
+            try
+            {
+                Player.Source = MediaSource.CreateFromUri(new Uri(Downloads.Find(s.Id)));
+                if (play) Player.Play();
+            }
+            catch (Exception e) { Failed(e.Message); return; }
+        }
         else
         {
             /* трек Яндекс Музыки (неофициально): ссылку на файл узнаём в фоне */

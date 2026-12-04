@@ -1059,27 +1059,27 @@ sealed partial class MiniWindow : Window
 
     void PlayClipboard()
     {
-        string text;
-        try { text = Clipboard.GetText(); }
-        catch { Toast("Буфер обмена занят — попробуйте ещё раз", false); return; }
-        PlayFrom(text);
+        MusicLink link = ClipboardLink();
+        if (link != null) PlayLinkSomewhere(link);
     }
 
-    // ссылка сразу уходит на колонку
+    // ссылка на Яндекс Музыку из буфера обмена; нет — подсказка и null
+    MusicLink ClipboardLink()
+    {
+        string text;
+        try { text = Clipboard.GetText(); }
+        catch { Toast("Буфер обмена занят — попробуйте ещё раз", false); return null; }
+        MusicLink link = MusicLink.Parse(text);
+        if (link == null) Toast("Нужна ссылка на Яндекс Музыку", false);
+        return link;
+    }
+
+    // перетащили ссылку: в плеер или на колонку — туда же, где включали в прошлый раз
     void PlayFrom(string text)
     {
         MusicLink link = MusicLink.Parse(text);
         if (link == null) { Toast("Нужна ссылка на Яндекс Музыку", false); return; }
-        if (Station.Snap().Phase != "connected") { Toast("Для этого нужна Яндекс Станция", false); return; }
-        Task.Run(() =>
-        {
-            string error = Station.PlayLink(link);
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (error == null) Sources.FollowStation();
-                Toast(error ?? "Включаю " + link.What + " на Станции", error == null);
-            }));
-        });
+        PlayLinkSomewhere(link);
     }
 
     // ---------- размер и прозрачность ----------
@@ -1371,10 +1371,12 @@ sealed partial class MiniWindow : Window
         StackPanel items = new StackPanel();
         Snapshot station = Station.Snap();
         bool linked = Sources.Linked(station);
+        box.Tag = page;
         if (page.Length > 0)
         {
-            string name = page == Quick.Wave || page == Quick.Liked ? Quick.Name(page) : page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки";
-            items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, "")));
+            string name = QuickPage(page) ?? (page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки");
+            string back = BackOf(page);
+            items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, back)));
             items.Children.Add(Rule());
         }
         if (page == "view")
@@ -1405,7 +1407,8 @@ sealed partial class MiniWindow : Window
             }
         }
         else if (page == "source") AddSources(items, linked);
-        else if (page == Quick.Wave || page == Quick.Liked) AddWhere(items, page, station);
+        else if (page == Quick.Wave || page == Quick.Liked || page.StartsWith("pl:") || page == "link") AddWhere(items, page, station);
+        else if (page == "playlists") AddPlaylists(items, box);
         else if (page == "settings")
         {
             items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = taskbar || !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
@@ -1435,7 +1438,9 @@ sealed partial class MiniWindow : Window
             items.Children.Add(NavItem("Источник", source, () => Fill(box, "source")));
             items.Children.Add(NavItem("Настройки", "", () => Fill(box, "settings")));
             items.Children.Add(Rule());
-            if (station.Phase == "connected") items.Children.Add(MenuItem("Включить на Станции по ссылке (Ctrl+V)", null, PlayClipboard));
+            bool speaker = station.Phase == "connected", player = HasPlayer && linked;
+            if (speaker && player) items.Children.Add(NavItem("Включить по ссылке (Ctrl+V)", "", () => { MusicLink l = ClipboardLink(); if (l != null) { pendingLink = l; Fill(box, "link"); } }));
+            else if (speaker || player) items.Children.Add(MenuItem((speaker ? "Включить на Станции" : "Включить в плеере") + " по ссылке (Ctrl+V)", null, PlayClipboard));
             if (!linked && !Sources.Connecting) items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
             if (IsVisible) items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
             else items.Children.Add(MenuItem("Показать виджет", null, () => { Show(); Activate(); }));

@@ -188,6 +188,8 @@ static class App
             Players.Start();
             string self = Assembly.GetExecutingAssembly().Location;
             w.OpenPlayer = () => OpenPlayer(w, self);
+            w.PlayerExe = Path.Combine(Path.GetDirectoryName(self), PlayerExe);
+            w.ToPlayer = line => ToPlayer(Path.Combine(Path.GetDirectoryName(self), PlayerExe), line);
             Updater.CleanUp(self);
             if (updated)
             {
@@ -220,6 +222,23 @@ static class App
             Updater.End();
             w.Dispatcher.BeginInvoke(new Action(() => { if (error == null) Launch(w, exe); else w.Notify("Не получилось скачать плеер", false); }));
         });
+    }
+
+    /* команда плееру (из фонового потока): не открыт — запускаем его в трее и ждём, пока он начнёт слушать.
+       null — плеер так и не ответил */
+    static string ToPlayer(string exe, string line)
+    {
+        string answer = PlayerLink.Send(line, 800);
+        if (answer != null || !File.Exists(exe)) return answer;
+        try { Process.Start(exe, "--tray"); }
+        catch (Exception e) { Station.Log("плеер не запустился: " + e.Message); return null; }
+        for (int i = 0; i < 40; i++)
+        {
+            System.Threading.Thread.Sleep(300);
+            answer = PlayerLink.Send(line, 500);
+            if (answer != null) return answer;
+        }
+        return null;
     }
 
     static void Launch(MiniWindow w, string exe)
@@ -386,6 +405,14 @@ static class App
         if (full.Contains("+hearthover")) w.Rates = "hover";
         if (full.Contains("+overlay")) w.SetOverlay(true, false);
         if (full.Contains("+mirror")) w.Mirror();
+        if (full.Contains("+player"))
+        {
+            /* снимок меню с настоящим входом и плеером рядом: команды никуда не уходят */
+            Station.Init();
+            w.PlayerExe = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), PlayerExe);
+            w.ToPlayer = line => null;
+            w.PreloadPlaylists();
+        }
         w.Preview(s, s.HasTrack ? cover : null, hover);
         FrameworkElement root;
         if (state == "menu") root = w.BuildMenu(args.Length > 3 && args[3].StartsWith("page:") ? args[3].Substring(5) : "");

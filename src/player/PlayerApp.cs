@@ -94,6 +94,7 @@ static class PlayerApp
 
             Station.Touch();
             Players.Start();
+            PlayerLink.Serve(w.Remote);   // виджет просит включить музыку здесь и меняет громкость
             Come(w, was);
             OpenFiles(w, files.ToArray());
             app.Run();

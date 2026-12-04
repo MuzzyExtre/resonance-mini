@@ -93,7 +93,13 @@ static class Players
         }
         GlobalSystemMediaTransportControlsSession main = manager.GetCurrentSession();
         Dictionary<string, double> volumes = Mixer.Read(found.Keys);
-        foreach (Player p in found.Values) { double v; p.Volume = volumes.TryGetValue(p.App, out v) ? v : -1; }
+        foreach (Player p in found.Values)
+        {
+            double v;
+            /* у плеера Resonance — его собственная громкость (та, что на его ползунке), а не громкость в микшере */
+            if (IsResonance(p.App)) p.Volume = ResonanceVolume();
+            else p.Volume = volumes.TryGetValue(p.App, out v) ? v : -1;
+        }
         lock (sync) { players = found; current = main != null ? main.SourceAppUserModelId : ""; }
     }
 
@@ -247,6 +253,15 @@ static class Players
         return name;
     }
 
+    public static bool IsResonance(string app) { return (app ?? "").ToLowerInvariant().Contains("resonanceplayer"); }
+
+    static double ResonanceVolume()
+    {
+        string r = PlayerLink.Send("volume?", 300);
+        double v;
+        return r != null && double.TryParse(r, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && v >= 0 && v <= 1 ? v : -1;
+    }
+
     // где может играть Яндекс Музыка: браузеры и её приложение
     public static bool MayPlayYandexMusic(string app)
     {
@@ -263,7 +278,8 @@ static class Players
         lock (sync) if (!players.TryGetValue(app, out p)) return false;
         if (c == "volume")
         {
-            if (v < 0 || v > 1 || !Mixer.Set(app, v)) return false;
+            if (v < 0 || v > 1) return false;
+            if (IsResonance(app) ? PlayerLink.Send("volume " + v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), 600) != "ok" : !Mixer.Set(app, v)) return false;
             lock (sync) p.Volume = v;
             return true;
         }

@@ -38,6 +38,8 @@ public sealed class SongRow : INotifyPropertyChanged
 
     public bool Current { get { return current; } set { if (current != value) { current = value; Raise("Current"); } } }
     public bool Live { get { return live; } set { if (live != value) { live = value; Raise("Live"); } } }   // играет прямо сейчас
+    public bool Saved { get { return Song != null && !Song.Local && Downloads.Has(Song.Id); } }        // скачан — играет без сети
+    internal void Recheck() { Raise("Saved"); }
 
     // маленькая обложка: просим её, только когда строку показали
     public ImageSource Art
@@ -263,7 +265,7 @@ sealed partial class PlayerWindow : Window
     const string QueueGlyph = "", FolderGlyph = "", ListGlyph = "", WaveGlyph = "", AddGlyph = "",
         UserGlyph = "", SearchGlyph = "", ShuffleGlyph = "", RepeatGlyph = "", RepeatOneGlyph = "",
         AgainGlyph = "", GearGlyph = "", CloseGlyph = "", PaneGlyph = "", LinkGlyph = "",
-        CheckGlyph = "", ClockGlyph = "";
+        CheckGlyph = "", ClockGlyph = "", DownloadGlyph = "";
     const double PaneWidth = 316, BarHeight = 104;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ResonancePlayer";
 
@@ -427,6 +429,8 @@ sealed partial class PlayerWindow : Window
         Library.Changed += () => Dispatcher.BeginInvoke(new Action(OnLibrary));
         Engine.Changed += OnEngine;
         Engine.Problem += m => Toast(m, false);
+        Downloads.Changed += () => Dispatcher.BeginInvoke(new Action(OnDownloads));
+        Downloads.Finished += (ok, bad) => Toast(bad == 0 ? "Скачано: " + Count(ok) + " — играют и без сети" : "Скачано " + ok + ", не получилось " + bad + " — видимо, их Яндекс не отдаёт", bad == 0);
         tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         tick.Tick += (s, e) => { if (IsVisible) Refresh(); };
         tick.Start();
@@ -741,10 +745,12 @@ sealed partial class PlayerWindow : Window
         };
         list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s, e) => { if (list.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); }));
         Soften(list, null);
+        Smooth.Scroll(list, () => Inner<ScrollViewer>(list));
         main.Children.Add(list);
 
         page = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Visibility = Visibility.Collapsed, Content = pageStack };
         Soften(page, page);
+        Smooth.Scroll(page, () => page);
         page.ScrollChanged += (s, e) => { if (page.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); };
         main.Children.Add(page);
 
@@ -1341,6 +1347,7 @@ sealed partial class PlayerWindow : Window
         ScrollTop();
         PaintModes();
         Trail(key);
+        if (!instant) Smooth.Arrive(list.Visibility == Visibility.Visible ? (UIElement)list : page);
     }
 
     LocalList FindList(string name)
@@ -1528,6 +1535,7 @@ sealed partial class PlayerWindow : Window
                 if (speaker) actions.Children.Add(Chip("На Станции", aim == "station", () => { Library.Target = "station"; Library.Save(); FillActions(); }));
                 actions.Children.Add(Chip(Quick.App != null ? "В приложении" : "На сайте", aim == "app", () => { Library.Target = "app"; Library.Save(); FillActions(); }));
             }
+            if (canHere && kind != "wave") actions.Children.Add(Pill("Скачать все", DownloadGlyph, false, () => { List<Song> all = new List<Song>(); foreach (SongRow r in rows) all.Add(r.Song); Download(all); }));
             else
             {
                 TextBlock where = Ui.Label(Quick.App != null ? "Откроется в приложении «Яндекс Музыка»" : "Откроется на сайте Яндекс Музыки", 13, Ui.Dim, FontWeights.Normal, Ui.Text);
@@ -2199,7 +2207,7 @@ sealed partial class PlayerWindow : Window
         {
             if (!Ask("Плеер будет брать треки Яндекс Музыки напрямую — теми же запросами, что её приложение, с вашим входом. "
                 + "Это неофициально и нарушает правила Яндекс Музыки: аккаунт теоретически могут ограничить, а Яндекс может в любой момент это сломать. "
-                + "Нужна подписка Плюс. Зашифрованные треки и «Моя волна» по-прежнему откроются в приложении или на Станции.", "Включить")) return;
+                + "Нужна подписка Плюс. Так же работают волны и скачивание треков. Зашифрованные треки по-прежнему откроются в приложении или на Станции.", "Включить")) return;
             Library.YmHere = true;
             Library.Target = "here";
         }
@@ -2288,6 +2296,8 @@ sealed partial class PlayerWindow : Window
                 items.Children.Add(Item("Волна по треку", () => { Engine.PlayWave("track:" + s.Id); Toast("Включаю волну по треку «" + s.Title + "»", true); }, true));
                 items.Children.Add(Item("Играть следующим", () => { Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
                 items.Children.Add(Item("Добавить в очередь", () => { Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
+                if (Downloads.Has(s.Id)) items.Children.Add(Item("Удалить скачанный файл", () => { Downloads.Remove(s.Id); Toast("Файл удалён — трек снова играет из сети", true); }, true));
+                else items.Children.Add(Item("Скачать — играть без сети", () => Download(new[] { s }), true));
                 items.Children.Add(Rule());
             }
             if (Station.Snap().Phase == "connected") items.Children.Add(Item("Включить на Станции", () => { PauseOwn(); Run(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title, true); }, true));
@@ -2663,7 +2673,7 @@ sealed partial class PlayerWindow : Window
             else { LoadView(); BuildSide(); }
         }
         if (view == "login" && !signed) ShowLogin(st);
-        status.Text = Library.Progress;
+        status.Text = Busy();
         if (s.Source != now.Source) volumeAt = DateTime.MinValue;   // у нового источника своя громкость
         now = s;
         if ((DateTime.UtcNow - volumeAt).TotalSeconds > 1.5) volume = s.Volume;
@@ -2828,9 +2838,25 @@ sealed partial class PlayerWindow : Window
         }
     }
 
+    string Busy() { string p = Library.Progress; return p.Length > 0 ? p : Downloads.Progress; }
+
+    void OnDownloads()
+    {
+        status.Text = Busy();
+        foreach (SongRow r in rows) r.Recheck();
+    }
+
+    // скачать треки Яндекса — сперва включив «Играть Яндекс Музыку в плеере», через тот же запрос
+    void Download(IEnumerable<Song> list)
+    {
+        if (!Library.YmHere) { ToggleYmHere(); if (!Library.YmHere) return; }
+        int n = Downloads.Add(list);
+        Toast(n == 0 ? "Уже скачано" : "Скачиваю: " + Count(n), true);
+    }
+
     void OnLibrary()
     {
-        status.Text = Library.Progress;
+        status.Text = Busy();
         if (view == "all" || view.StartsWith("pl:"))
         {
             LocalList l = view == "all" ? null : FindList(view.Substring(3));
@@ -3089,10 +3115,20 @@ sealed partial class PlayerWindow : Window
   <Setter Property='Margin' Value='12,0,12,0'/>
   <Setter Property='Template'><Setter.Value>
     <ControlTemplate TargetType='ListBoxItem'>
-      <Border x:Name='bg' CornerRadius='12' Background='Transparent' Padding='12,0,12,0'><ContentPresenter/></Border>
+      <Grid>
+        <Border x:Name='hover' CornerRadius='12' Background='#14FFFFFF' Opacity='0'/>
+        <Border x:Name='chosen' CornerRadius='12' Background='#2EFFFFFF' Opacity='0'/>
+        <Border Background='Transparent' Padding='12,0,12,0'><ContentPresenter/></Border>
+      </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='bg' Property='Background' Value='#14FFFFFF'/></Trigger>
-        <Trigger Property='IsSelected' Value='True'><Setter TargetName='bg' Property='Background' Value='#2EFFFFFF'/></Trigger>
+        <Trigger Property='IsMouseOver' Value='True'>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='hover' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:0.12'/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='hover' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:0.28'/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property='IsSelected' Value='True'>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='chosen' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:0.14'/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='chosen' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:0.22'/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate>
   </Setter.Value></Setter>
@@ -3123,13 +3159,17 @@ sealed partial class PlayerWindow : Window
       </Border>
       <StackPanel Grid.Column='1' VerticalAlignment='Center' Margin='12,0,0,0'>
         <TextBlock x:Name='title' Text='{Binding Title}' Foreground='White' FontSize='14.5' TextTrimming='CharacterEllipsis'/>
-        <TextBlock Text='{Binding Artist}' Foreground='#A6FFFFFF' FontSize='13' TextTrimming='CharacterEllipsis' Margin='0,2,0,0'/>
+        <DockPanel Margin='0,2,0,0'>
+          <TextBlock x:Name='saved' DockPanel.Dock='Left' Text='&#xE896;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='11' Foreground='{DynamicResource AccentBrush}' VerticalAlignment='Center' Margin='0,1,6,0' Visibility='Collapsed' ToolTip='Скачан — играет без сети'/>
+          <TextBlock Text='{Binding Artist}' Foreground='#A6FFFFFF' FontSize='13' TextTrimming='CharacterEllipsis'/>
+        </DockPanel>
       </StackPanel>
     </Grid>
     <TextBlock Grid.Column='2' Text='{Binding Album}' Foreground='#A6FFFFFF' FontSize='13' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,16,0'/>
     <TextBlock Grid.Column='3' Text='{Binding Time}' Foreground='#A6FFFFFF' FontSize='13' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,6,0'/>
   </Grid>
   <DataTemplate.Triggers>
+    <DataTrigger Binding='{Binding Saved}' Value='True'><Setter TargetName='saved' Property='Visibility' Value='Visible'/></DataTrigger>
     <DataTrigger Binding='{Binding Current}' Value='True'>
       <Setter TargetName='title' Property='Foreground' Value='{DynamicResource AccentBrush}'/>
       <Setter TargetName='num' Property='Visibility' Value='Collapsed'/>
