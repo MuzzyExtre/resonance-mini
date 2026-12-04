@@ -252,7 +252,7 @@ static class Players
     {
         string t = Title(app);
         return t.StartsWith("Яндекс") || t == "Google Chrome" || t == "Microsoft Edge" || t == "Firefox" || t == "Opera"
-            || t == "Vivaldi" || t == "Brave";
+            || t == "Vivaldi" || t == "Brave" || t == "Плеер Resonance";
     }
 
     // ---------- управление ----------

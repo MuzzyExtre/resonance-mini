@@ -120,16 +120,44 @@ static class Engine
 
     static void Start(Song s) { Start(s, true); }
 
+    static int opening;   // какой трек открываем сейчас — ссылка на трек Яндекса приходит не сразу
+
     static void Start(Song s, bool play)
     {
         current = s; wants = play; art = null; artKey = ""; artRef = null;
         if (play) startAt = 0;
-        try
+        int mine = ++opening;
+        if (s.Local)
         {
-            Player.Source = MediaSource.CreateFromUri(new Uri(s.Location));
-            if (play) Player.Play();
+            try
+            {
+                Player.Source = MediaSource.CreateFromUri(new Uri(s.Location));
+                if (play) Player.Play();
+            }
+            catch (Exception e) { Failed(e.Message); return; }
         }
-        catch (Exception e) { Failed(e.Message); return; }
+        else
+        {
+            /* трек Яндекс Музыки (неофициально): ссылку на файл узнаём в фоне */
+            Player.Source = null;
+            string id = s.Id;
+            Task.Run(() =>
+            {
+                string url = null;
+                try { url = Station.YmStream(id); } catch (Exception e) { Station.Log("плеер: трек Яндекса — " + e.Message); }
+                ui.BeginInvoke(new Action(() =>
+                {
+                    if (mine != opening || current != s) return;
+                    if (url == null) { Failed("Яндекс Музыка не дала трек — нужна подписка Плюс, или он доступен только в её приложении"); return; }
+                    try
+                    {
+                        Player.Source = MediaSource.CreateFromUri(new Uri(url));
+                        if (wants) Player.Play();
+                    }
+                    catch (Exception e) { Failed(e.Message); }
+                }));
+            });
+        }
         Publish();
         LoadArt(s);
         if (play) Sources.Follow(Id);
@@ -297,7 +325,7 @@ static class Engine
     {
         Task.Run(() =>
         {
-            byte[] b = Library.Art(s.Location);
+            byte[] b = s.Local ? Library.Art(s.Location) : Station.Picture(s.CoverUri, "400x400");
             RandomAccessStreamReference r = null;
             if (b != null)
                 try
@@ -311,7 +339,7 @@ static class Engine
             {
                 if (current != s || b == null) return;
                 art = b; artRef = r;
-                artKey = "player:" + s.Location.ToLowerInvariant().GetHashCode().ToString("x8") + "-" + b.Length;
+                artKey = "player:" + s.Key.ToLowerInvariant().GetHashCode().ToString("x8") + "-" + b.Length;
                 Publish();
                 Raise();
             }));
@@ -367,12 +395,14 @@ static class Engine
         if (current == null || player == null) return null;
         MediaPlaybackSession s = player.PlaybackSession;
         double dur = s.NaturalDuration.TotalSeconds > 0 ? s.NaturalDuration.TotalSeconds : current.Duration;
-        return new Snapshot
+        Snapshot snap = new Snapshot
         {
-            Source = Id, Phase = "connected", Name = Name, HasTrack = true, Playing = wants, Id = "player:" + current.Location,
+            Source = Id, Phase = "connected", Name = Name, HasTrack = true, Playing = wants, Id = current.Local ? "player:" + current.Location : current.Id,
             Title = current.Title, Artist = current.Artist.Length > 0 ? current.Artist : "Неизвестный исполнитель", Cover = artKey,
             Duration = dur, Progress = s.Position.TotalSeconds, Volume = Library.Volume, HasNext = true, HasPrev = true
         };
+        if (!current.Local) Station.Mark(snap, current.Id);   // трек Яндекса: лайк, дизлайк, «поделиться»
+        return snap;
     }
 
     // команды виджета — те же, что у колонки; приходят из фонового потока

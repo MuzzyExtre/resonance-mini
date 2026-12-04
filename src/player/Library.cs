@@ -81,6 +81,7 @@ static class Library
     public static string Source = "";         // что показывать внизу окна: "" — само, "station", "resonance" или приложение
     public static bool NowPane = true;        // панель «Сейчас играет» справа
     public static bool AutoUpdate = true;     // у плеера свой переключатель, у виджета — свой
+    public static bool YmHere;                // неофициально: треки Яндекс Музыки играет сам плеер
     public static string ResumeFile = "", ResumeContext = "";   // где остановились — продолжить после перезапуска
     public static double ResumeAt;
     public static double Width = 1280, Height = 800;
@@ -110,11 +111,12 @@ static class Library
             if (d.TryGetValue("volume", out v)) Volume = Math.Max(0, Math.Min(1, Convert.ToDouble(v, CultureInfo.InvariantCulture)));
             if (d.TryGetValue("shuffle", out v)) Shuffle = v is bool && (bool)v;
             if (d.TryGetValue("repeat", out v)) Repeat = Math.Max(0, Math.Min(2, Convert.ToInt32(v)));
-            if (d.TryGetValue("target", out v)) Target = v as string == "app" ? "app" : "station";
+            if (d.TryGetValue("target", out v)) Target = v as string == "app" ? "app" : v as string == "here" ? "here" : "station";
             if (d.TryGetValue("section", out v)) Section = v as string ?? "all";
             if (d.TryGetValue("source", out v)) Source = v as string ?? "";
             if (d.TryGetValue("nowPane", out v)) NowPane = !(v is bool) || (bool)v;
             if (d.TryGetValue("autoUpdate", out v)) AutoUpdate = !(v is bool) || (bool)v;
+            if (d.TryGetValue("ymHere", out v)) YmHere = v is bool && (bool)v;
             if (d.TryGetValue("resume", out v) && v is Dictionary<string, object>)
             {
                 Dictionary<string, object> r = (Dictionary<string, object>)v;
@@ -150,7 +152,7 @@ static class Library
         Dictionary<string, object> d = new Dictionary<string, object>();
         d["folders"] = Folders.ToArray();
         d["volume"] = Math.Round(Volume, 2); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
-        d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate;
+        d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate; d["ymHere"] = YmHere;
         Dictionary<string, object> resume = new Dictionary<string, object>();
         resume["file"] = ResumeFile; resume["context"] = ResumeContext; resume["at"] = Math.Round(ResumeAt, 1);
         d["resume"] = resume;

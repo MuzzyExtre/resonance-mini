@@ -1,6 +1,8 @@
-// Плейлисты Яндекс Музыки для плеера: список, треки и «Мне нравится». Играют их колонка или приложение
-// «Яндекс Музыка»: своего способа проигрывать эти треки у сторонней программы нет
+// Плейлисты Яндекс Музыки для плеера: список, треки и «Мне нравится». Играют их колонка, приложение
+// «Яндекс Музыка» или — по желанию, неофициально — сам плеер (YmStream)
 using System;
+using System.Security.Cryptography;
+using System.Text;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -65,6 +67,42 @@ static partial class Station
             if (more != null) foreach (object o in more) res.Add(YmSong(Obj(o)));
         }
         return res;
+    }
+
+    /* НЕОФИЦИАЛЬНО, включается в настройках плеера: прямая ссылка на mp3 трека — теми же запросами, что у
+       приложения Яндекса, с вашим входом. Нужна подписка Плюс. Зашифрованное не трогаем. null — трек не дали */
+    const string StreamSalt = "XGRlBW9FXlekgbPrRHuSiA";
+
+    public static string YmStream(string id)
+    {
+        if (!Regex.IsMatch(id ?? "", "^[0-9]{1,12}$")) return null;
+        IList infos = Get(Api(MusicApi + "/tracks/" + id + "/download-info"), "result") as IList;
+        if (infos == null) return null;
+        Dictionary<string, object> best = null;
+        double rate = 0;
+        foreach (object o in infos)
+        {
+            Dictionary<string, object> d = Obj(o);
+            if (d == null || Str(d, "codec") != "mp3" || Bool(d, "preview")) continue;   // отрывки без подписки не берём
+            double b = Num(d, "bitrateInKbps");
+            if (best == null || b > rate) { best = d; rate = b; }
+        }
+        if (best == null) return null;
+        string info = Str(best, "downloadInfoUrl");
+        if (!Regex.IsMatch(info, @"^https://[a-z0-9.-]+\.yandex\.(net|ru)/")) return null;
+        string xml = Encoding.UTF8.GetString(Download(info, 64 << 10));
+        string host = Tag(xml, "host"), path = Tag(xml, "path"), ts = Tag(xml, "ts"), s = Tag(xml, "s");
+        if (!Regex.IsMatch(host, @"^[a-z0-9.-]+\.yandex\.(net|ru)$") || !path.StartsWith("/") || ts.Length == 0) return null;
+        string sign;
+        using (MD5 md5 = MD5.Create())
+            sign = BitConverter.ToString(md5.ComputeHash(Encoding.UTF8.GetBytes(StreamSalt + path.Substring(1) + s))).Replace("-", "").ToLowerInvariant();
+        return "https://" + host + "/get-mp3/" + sign + "/" + ts + path;
+    }
+
+    static string Tag(string xml, string name)
+    {
+        Match m = Regex.Match(xml ?? "", "<" + name + ">([^<]*)</" + name + ">");
+        return m.Success ? m.Groups[1].Value : "";
     }
 
     // поиск по всей Яндекс Музыке: первые полсотни треков
