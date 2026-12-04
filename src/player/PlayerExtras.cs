@@ -304,6 +304,7 @@ sealed partial class PlayerWindow
         if (file.Length == 0 || Engine.Current != null || !File.Exists(file)) return;
         List<Song> list = null;
         if (from == "all") list = Library.Songs;
+        else if (from == "saved") list = Downloads.Songs();
         else if (from.StartsWith("pl:"))
         {
             LocalList l = FindList(from.Substring(3));

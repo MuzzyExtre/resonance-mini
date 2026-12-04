@@ -35,18 +35,25 @@ sealed partial class MiniWindow
 
     static string BackOf(string page) { return page.StartsWith("pl:") ? "playlists" : ""; }
 
-    // где можно включить, кроме приложения на компьютере
-    bool Choice(Snapshot station) { return HasPlayer && Sources.Linked(station) || station.Phase == "connected"; }
+    /* где можно включить: в плеере Resonance и на колонке. Приложение «Яндекс Музыка» — только если плеера
+       рядом нет. Одно место — пункт меню включает сразу, несколько — сначала спрашиваем где */
+    List<string> Places(Snapshot station)
+    {
+        List<string> res = new List<string>();
+        if (HasPlayer && Sources.Linked(station)) res.Add("player");
+        if (station.Phase == "connected") res.Add("station");
+        if (!HasPlayer || res.Count == 0) res.Add("app");   // без входа в Яндекс плееру играть нечего — открываем приложение
+        return res;
+    }
 
-    // пункты главной страницы меню: есть выбор — сначала спрашиваем где, иначе сразу на компьютере
     void AddQuick(StackPanel items, Border box, Snapshot station)
     {
-        bool choice = Choice(station);
+        List<string> places = Places(station);
         foreach (string w in new[] { Quick.Wave, Quick.Liked })
         {
             string what = w;
-            if (choice) items.Children.Add(NavItem(Quick.Name(what), "", () => Fill(box, what)));
-            else items.Children.Add(MenuItem("Включить: " + Quick.Name(what), null, () => PlayHereQuick(what, station.Account)));
+            if (places.Count > 1) items.Children.Add(NavItem(Quick.Name(what), "", () => Fill(box, what)));
+            else items.Children.Add(MenuItem("Включить: " + Quick.Name(what), null, () => PlayAt(places[0], what)));
         }
         if (Sources.Linked(station)) items.Children.Add(NavItem("Плейлисты", "", () => Fill(box, "playlists")));
         items.Children.Add(Rule());
@@ -80,7 +87,9 @@ sealed partial class MiniWindow
         foreach (YmList l in playlists)
         {
             string page = "pl:" + l.Kind;
-            all.Children.Add(NavItem(l.Title, l.Count > 0 ? l.Count.ToString() : "", () => Fill(box, page)));
+            List<string> places = Places(Station.Snap());
+            if (places.Count > 1) all.Children.Add(NavItem(l.Title, l.Count > 0 ? l.Count.ToString() : "", () => Fill(box, page)));
+            else all.Children.Add(MenuItem(l.Title, null, () => PlayAt(places[0], page)));
         }
         items.Children.Add(new ScrollViewer { Content = all, MaxHeight = 330, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false });
     }
@@ -97,8 +106,8 @@ sealed partial class MiniWindow
         string speaker = station.Name.Length > 0 ? station.Name : "Яндекс Станция";
         if (HasPlayer && Sources.Linked(station)) items.Children.Add(MenuItem("В плеере Resonance", null, () => PlayAt("player", what)));
         if (station.Phase == "connected") items.Children.Add(MenuItem("На колонке «" + speaker + "»", null, () => PlayAt("station", what)));
-        if (what != "link") items.Children.Add(MenuItem(Quick.App != null ? "В приложении на компьютере" : "В браузере на компьютере", null, () => PlayAt("app", what)));
-        if (what != Quick.Wave && what != "link") items.Children.Add(Note("В приложении откроется список — там нажмите «Слушать»"));
+        if (what != "link" && !HasPlayer) items.Children.Add(MenuItem(Quick.App != null ? "В приложении на компьютере" : "В браузере на компьютере", null, () => PlayAt("app", what)));
+        if (what != Quick.Wave && what != "link" && !HasPlayer) items.Children.Add(Note("В приложении откроется список — там нажмите «Слушать»"));
     }
 
     void PlayAt(string place, string what)

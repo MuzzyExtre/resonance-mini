@@ -41,7 +41,7 @@ static partial class Station
     static readonly byte[] Entropy = Encoding.ASCII.GetBytes("ResonanceMini.Station.v1");
     static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    class AuthException : Exception { public AuthException(string m) : base(m) { } }
+    public class AuthException : Exception { public AuthException(string m) : base(m) { } }
 
     static readonly object sync = new object(), sendLock = new object(), cacheLock = new object();
     static readonly AutoResetEvent wake = new AutoResetEvent(false);

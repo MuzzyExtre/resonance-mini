@@ -105,10 +105,12 @@ static class Engine
         {
             string batch;
             List<Song> got = null;
-            try { got = Station.WaveTracks(station, null, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; }
+            bool net = false;
+            try { got = Station.WaveTracks(station, null, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; net = NoNetwork(e); }
             ui.BeginInvoke(new Action(() =>
             {
                 if (mine != waveTicket) return;
+                if (net) { GoOffline(); return; }
                 if (got == null || got.Count == 0) { Action<string> p = Problem; if (p != null) p("Яндекс Музыка не дала волну — попробуйте ещё раз"); return; }
                 context.Clear();
                 context.AddRange(got);
@@ -136,11 +138,13 @@ static class Engine
         {
             string batch;
             List<Song> got = null;
-            try { got = Station.WaveTracks(station, after, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; }
+            bool net = false;
+            try { got = Station.WaveTracks(station, after, out batch); } catch (Exception e) { Station.Log("волна: " + e.Message); batch = ""; net = NoNetwork(e); }
             ui.BeginInvoke(new Action(() =>
             {
                 waveBusy = false;
-                if (station != wave || got == null) return;
+                if (station != wave) return;
+                if (got == null) { if (then && net) GoOffline(); return; }   // волна кончилась, а сети нет
                 HashSet<string> seen = new HashSet<string>();
                 foreach (Song s in context) seen.Add(s.Key);
                 foreach (Song s in got) if (seen.Add(s.Key)) { context.Add(s); order.Add(context.Count - 1); }
@@ -161,7 +165,7 @@ static class Engine
     public static void Play(IList<Song> songs, int index)
     {
         if (songs == null || index < 0 || index >= songs.Count) return;
-        wave = ""; waveTicket++;
+        wave = ""; waveTicket++; OfflineNow = false;
         context.Clear();
         context.AddRange(songs);
         BuildOrder(index);
@@ -220,10 +224,12 @@ static class Engine
             Task.Run(() =>
             {
                 string url = null;
-                try { url = Station.YmStream(id); } catch (Exception e) { Station.Log("плеер: трек Яндекса — " + e.Message); }
+                bool net = false;
+                try { url = Station.YmStream(id); } catch (Exception e) { Station.Log("плеер: трек Яндекса — " + e.Message); net = NoNetwork(e); }
                 ui.BeginInvoke(new Action(() =>
                 {
                     if (mine != opening || current != s) return;
+                    if (url == null && net) { GoOffline(); return; }
                     if (url == null) { Failed("Яндекс Музыка не дала трек — нужна подписка Плюс, или он доступен только в её приложении"); return; }
                     try
                     {
@@ -403,6 +409,45 @@ static class Engine
     }
 
     static void Raise() { Action c = Changed; if (c != null) c(); }
+
+    // ---------- без сети — как в Яндекс Музыке: играет скачанное, а за ним своя музыка ----------
+    static bool NoNetwork(Exception e)
+    {
+        /* сервер ответил (даже ошибкой) — сеть есть; не ответил вовсе — нет */
+        for (Exception x = e; x != null; x = x.InnerException)
+        {
+            System.Net.WebException w = x as System.Net.WebException;
+            if (w != null && w.Response == null) return true;
+            if (x is System.Net.Sockets.SocketException || x is TimeoutException || x is System.IO.IOException) return true;
+        }
+        return false;
+    }
+
+    public static bool OfflineNow;   // играем скачанное, потому что пропала сеть
+
+    static void GoOffline()
+    {
+        Action<string> p = Problem;
+        List<Song> saved = new List<Song>(), own = new List<Song>();
+        foreach (Song s in Library.Songs) (Downloads.Mine(s.Location) ? saved : own).Add(s);
+        if (saved.Count + own.Count == 0)
+        {
+            wants = false; Publish(); Raise();
+            if (p != null) p("Нет интернета, а скачанных и своих треков нет");
+            return;
+        }
+        Mix(saved); Mix(own);
+        saved.AddRange(own);
+        Context = "";
+        Play(saved, 0);
+        OfflineNow = true;
+        if (p != null) p("Нет интернета — играю скачанное" + (own.Count > 0 ? " и вашу музыку" : ""));
+    }
+
+    static void Mix(List<Song> l)
+    {
+        for (int i = l.Count - 1; i > 0; i--) { int j = random.Next(i + 1); Song t = l[i]; l[i] = l[j]; l[j] = t; }
+    }
 
     static void LoadArt(Song s)
     {

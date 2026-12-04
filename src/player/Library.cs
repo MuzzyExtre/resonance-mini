@@ -76,7 +76,7 @@ static class Library
     public static double Volume = 0.8;
     public static bool Shuffle;
     public static int Repeat;                 // 0 — нет, 1 — всё по кругу, 2 — один трек
-    public static string Target = "station";  // где играть треки Яндекс Музыки: station | app
+    public static string Target = "here";     // где играть треки Яндекс Музыки: here — в плеере | station — на колонке
     public static string Section = "all";
     public static string Source = "";         // что показывать внизу окна: "" — само, "station", "resonance" или приложение
     public static bool NowPane = true;        // панель «Сейчас играет» справа
@@ -111,7 +111,7 @@ static class Library
             if (d.TryGetValue("volume", out v)) Volume = Math.Max(0, Math.Min(1, Convert.ToDouble(v, CultureInfo.InvariantCulture)));
             if (d.TryGetValue("shuffle", out v)) Shuffle = v is bool && (bool)v;
             if (d.TryGetValue("repeat", out v)) Repeat = Math.Max(0, Math.Min(2, Convert.ToInt32(v)));
-            if (d.TryGetValue("target", out v)) Target = v as string == "app" ? "app" : v as string == "here" ? "here" : "station";
+            if (d.TryGetValue("target", out v)) Target = v as string == "station" ? "station" : "here";   // «в приложении» больше нет
             if (d.TryGetValue("section", out v)) Section = v as string ?? "all";
             if (d.TryGetValue("source", out v)) Source = v as string ?? "";
             if (d.TryGetValue("nowPane", out v)) NowPane = !(v is bool) || (bool)v;

@@ -65,12 +65,13 @@ static class PlayerApp
             bool told = false;
             w.CloseRequested = () =>
             {
-                /* музыка играет — прячемся в трей, иначе крестик закрывает программу */
-                if (!Engine.Playing) { app.Shutdown(); return; }
+                /* музыка играет или идёт скачивание — прячемся в трей, иначе крестик закрывает программу */
+                bool loading = Downloads.Busy;
+                if (!Engine.Playing && !loading) { app.Shutdown(); return; }
                 w.Hide();
-                if (told) return;
+                if (told && !loading) return;
                 told = true;
-                tray.ShowBalloonTip(3000, "Resonance Плеер", "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
+                tray.ShowBalloonTip(3000, "Resonance Плеер", loading ? "Скачивание идёт дальше. Выйти можно из меню значка" : "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
             };
             w.Quit = () => app.Shutdown();
             app.Exit += (s, e) => { Engine.Remember(); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
@@ -187,7 +188,7 @@ static class PlayerApp
             {
                 if (!byHand && !AutoUpdate) { file = null; Updater.End(); return; }
                 /* музыку на полуслове не обрываем и пока в окне работают — не перезапускаемся */
-                if (!byHand && (Engine.Playing || w.IsActive)) return;
+                if (!byHand && (Engine.Playing || w.IsActive || Downloads.Busy)) return;   // и не посреди скачивания
                 byte[] data = file;
                 file = null;
                 Install(app, w, self, found, data);

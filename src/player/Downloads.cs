@@ -71,6 +71,20 @@ static class Downloads
         return File.Exists(f) ? f : null;
     }
 
+    // файл лежит в папке скачанного
+    public static bool Mine(string file)
+    {
+        return !string.IsNullOrEmpty(file) && file.StartsWith(Folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // скачанное, каким его прочитала библиотека: с тегами и обложками, играет из файла
+    public static List<Song> Songs()
+    {
+        List<Song> res = new List<Song>();
+        foreach (Song s in Library.Songs) if (Mine(s.Location)) res.Add(s);
+        return res;
+    }
+
     // быстрая проверка для списка (без обращения к диску)
     public static bool Has(string id)
     {
@@ -82,8 +96,24 @@ static class Downloads
 
     public static string Progress
     {
-        get { lock (sync) return working ? "Скачиваю: " + done + " из " + total + (failed > 0 ? ", не вышло " + failed : "") : ""; }
+        get
+        {
+            lock (sync)
+            {
+                if (!working) return "";
+                string text = "Скачиваю: " + done + " из " + total + (failed > 0 ? ", не вышло " + failed : "");
+                if (resumeAt > DateTime.Now) text += " · Яндекс просит подождать, продолжу в " + resumeAt.ToString("HH:mm");
+                return text;
+            }
+        }
     }
+
+    static DateTime resumeAt = DateTime.MinValue;           // пауза после отказа Яндекса
+    static Func<string, byte[]> fetch = Station.YmFile;     // откуда берём mp3 (в проверках — подмена)
+    static Action<int> sleep = ms => System.Threading.Thread.Sleep(ms);
+
+    // трека у Яндекса нет совсем — повторять бесполезно
+    sealed class Missing : Exception { public Missing() : base("Яндекс Музыка не дала трек") { } }
 
     // поставить в очередь; вернёт, сколько добавлено (уже скачанные и недоступные пропускаются)
     public static int Add(IEnumerable<Song> songs)
@@ -110,8 +140,12 @@ static class Downloads
         return added;
     }
 
+    /* по одному треку, без спешки. Яндекс отказал (сеть, «подождите», ошибка сервера) — ждём и пробуем тот же
+       трек снова, всё дольше: 20 с, 40 с, 80 с… до 5 минут. Трек, которого у Яндекса нет, просто пропускаем */
     static void Work()
     {
+        int streak = 0;          // отказов подряд
+        bool shown = false;
         while (true)
         {
             Song s;
@@ -119,21 +153,38 @@ static class Downloads
             {
                 if (queue.Count == 0) { working = false; break; }
                 s = queue[0];
-                queue.RemoveAt(0);
             }
-            try { Save(s); lock (sync) done++; }
-            catch (Exception e)
+            bool ok = false, missing = false;
+            for (int attempt = 0; attempt < 4 && !ok && !missing; attempt++)
             {
-                lock (sync) failed++;
-                Station.Log("плеер: «" + s.Title + "» не скачался — " + e.Message);
+                if (streak > 0) Wait(Math.Min(300, 20 << Math.Min(4, streak - 1)));
+                try { Save(s); ok = true; streak = 0; }
+                catch (Missing) { missing = true; }
+                catch (Station.AuthException) { lock (sync) { failed += queue.Count; queue.Clear(); } Station.Log("плеер: скачивание остановлено — нужен вход в Яндекс"); break; }
+                catch (Exception e) { streak++; Station.Log("плеер: «" + s.Title + "» не скачался (попытка " + (attempt + 1) + ") — " + e.Message); }
             }
+            lock (sync)
+            {
+                if (queue.Count > 0 && queue[0] == s) queue.RemoveAt(0);
+                if (ok) done++; else failed++;
+            }
+            if (ok && !shown) { shown = true; Application a = Application.Current; if (a != null) a.Dispatcher.BeginInvoke(new Action(Show)); }
             Raise();
+            if (ok) sleep(700);   // не частим — так Яндекс реже просит подождать
         }
-        int ok, bad;
-        lock (sync) { ok = done; bad = failed; }
+        int got, bad;
+        lock (sync) { got = done; bad = failed; }
         Application app = Application.Current;
-        if (app != null) app.Dispatcher.BeginInvoke(new Action(() => { Show(); Action<int, int> f = Finished; if (f != null) f(ok, bad); }));
+        if (app != null) app.Dispatcher.BeginInvoke(new Action(() => { Show(); Action<int, int> f = Finished; if (f != null) f(got, bad); }));
         Raise();
+    }
+
+    static void Wait(int seconds)
+    {
+        lock (sync) resumeAt = DateTime.Now.AddSeconds(seconds);
+        Raise();
+        sleep(seconds * 1000);
+        lock (sync) resumeAt = DateTime.MinValue;
     }
 
     public static event Action<int, int> Finished;          // в потоке окна: сколько скачано и сколько не вышло
@@ -149,8 +200,8 @@ static class Downloads
 
     static void Save(Song s)
     {
-        byte[] mp3 = Station.YmFile(s.Id);
-        if (mp3 == null) throw new Exception("Яндекс Музыка не дала трек");
+        byte[] mp3 = fetch(s.Id);
+        if (mp3 == null) throw new Missing();
         byte[] cover = null;
         try { if (s.CoverUri.Length > 0) cover = Station.Picture(s.CoverUri, "600x600"); } catch { }
         Directory.CreateDirectory(Folder);
