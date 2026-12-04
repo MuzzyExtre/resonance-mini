@@ -1,4 +1,4 @@
-// Окно плеера в духе Spotify: слева библиотека и плейлисты, в центре треки, справа — что играет сейчас,
+﻿// Окно плеера в духе Spotify: слева библиотека и плейлисты, в центре треки, справа — что играет сейчас,
 // внизу — управление. Управляет тем, что играет где угодно: этим плеером, Станцией, Spotify или браузером.
 // Всё, что умеет виджет, есть и здесь: выбор источника, лайк и дизлайк, «поделиться», громкость колесом,
 // «Моя волна» и «Мне нравится» на Станции, включение на Станции по ссылке
@@ -238,15 +238,33 @@ static class Thumbs
 
 sealed partial class PlayerWindow : Window
 {
-    static readonly Color PanelColor = Color.FromRgb(0x12, 0x12, 0x12), GoldColor = Color.FromRgb(0xFF, 0xDB, 0x4D);
-    static readonly Brush Black = new SolidColorBrush(Colors.Black), PanelBack = new SolidColorBrush(PanelColor), Gold = new SolidColorBrush(GoldColor),
-        Ink = Ui.Brush(255, 0x12, 0x12, 0x12), Line = Ui.Brush(0x1F, 255, 255, 255), CardBack = Ui.Brush(0x12, 255, 255, 255),
-        MenuBack = Ui.Brush(0xFC, 0x28, 0x28, 0x28), TileBack = Ui.Brush(255, 0x28, 0x28, 0x28), Outline = Ui.Brush(0x70, 255, 255, 255);
+    // стекло, как у виджета: Windows размывает то, что под окном, поверх — затемнение и цвета обложки, панели — светлое стекло
+    static readonly Color PanelColor = Color.FromRgb(0x12, 0x12, 0x12), Calm = Color.FromRgb(0x9A, 0xD8, 0xFF);
+    static readonly Brush PanelBack = Ui.Brush(0x0E, 255, 255, 255),
+        Ink = Ui.Brush(255, 0x12, 0x14, 0x1A), Line = Ui.Brush(0x1F, 255, 255, 255), CardBack = Ui.Brush(0x12, 255, 255, 255),
+        MenuBack = Ui.Brush(0xF2, 0x1C, 0x1E, 0x25), TileBack = Ui.Brush(0x1F, 255, 255, 255), Outline = Ui.Brush(0x2E, 255, 255, 255);
+    // цвет «включено» и того, что играет, — из обложки. Кисть каждый раз новая: WPF замораживает те, что попали в ресурсы
+    static SolidColorBrush accentNow = Solid(Calm);
+    static SolidColorBrush Gold { get { return accentNow; } }
+
+    static SolidColorBrush Solid(Color c)
+    {
+        SolidColorBrush b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    void SetAccent(Color c)
+    {
+        if (accentNow.Color == c) return;
+        accentNow = Solid(c);
+        Resources["AccentBrush"] = accentNow;
+    }
     const string QueueGlyph = "", FolderGlyph = "", ListGlyph = "", WaveGlyph = "", AddGlyph = "",
         UserGlyph = "", SearchGlyph = "", ShuffleGlyph = "", RepeatGlyph = "", RepeatOneGlyph = "",
         AgainGlyph = "", GearGlyph = "", CloseGlyph = "", PaneGlyph = "", LinkGlyph = "",
         CheckGlyph = "", ClockGlyph = "";
-    const double PaneWidth = 316, BarHeight = 92;
+    const double PaneWidth = 316, BarHeight = 104;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ResonancePlayer";
 
     public Action CloseRequested;             // крестик: спрятать в трей или выйти — решает программа
@@ -275,6 +293,7 @@ sealed partial class PlayerWindow : Window
     RoundPlay play, topPlay;
     SeekBar seek, loud;
     Image npGlow;
+    DropShadowEffect headGlow, barGlow;   // свечение плиток и обложки, как у виджета
     WrapPanel npTools, stationTools;
     DispatcherTimer tick, toastHide;
     readonly Random random = new Random();
@@ -315,7 +334,7 @@ sealed partial class PlayerWindow : Window
         Width = Math.Max(MinWidth, Math.Min(Library.Width, area.Width - 32));
         Height = Math.Max(MinHeight, Math.Min(Library.Height, area.Height - 32));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = Black;
+        Background = Brushes.Transparent;
         Foreground = Ui.White;
         FontFamily = Ui.Text;
         UseLayoutRounding = true;
@@ -323,8 +342,14 @@ sealed partial class PlayerWindow : Window
         Resources.Add(typeof(ScrollBar), Xaml<Style>(ScrollStyle));
         Resources.Add(typeof(TextBox), Xaml<Style>(BoxStyle));
         Resources["AlbumCol"] = Star(0.75);
+        Resources["AccentBrush"] = Gold;
         plainStyle = Xaml<Style>(PlainStyle);
-        SourceInitialized += (s, e) => Chrome(this, 0);
+        SourceInitialized += (s, e) =>
+        {
+            Chrome(this, 0);
+            /* размытие делает Windows, как у виджета; нет его — плотный тёмный фон */
+            if (!Frost(this)) tint.Fill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
+        };
         Closing += (s, e) => { e.Cancel = true; Remember(); if (CloseRequested != null) CloseRequested(); else Hide(); };
         SizeChanged += (s, e) =>
         {
@@ -334,6 +359,17 @@ sealed partial class PlayerWindow : Window
 
         Grid root = new Grid();
         rootGrid = root;
+        /* под всем — цвета обложки, размытые до пятен; поверх — затемнение для читаемости, как у виджета */
+        washLayer = new Grid { IsHitTestVisible = false, ClipToBounds = true };
+        washA = WashImage();
+        washB = WashImage();
+        washLayer.Children.Add(washA);
+        washLayer.Children.Add(washB);
+        tint = new Rectangle { IsHitTestVisible = false, Fill = new LinearGradientBrush(Color.FromArgb(0x6E, 0x12, 0x14, 0x1A), Color.FromArgb(0xA8, 0x0C, 0x0E, 0x12), 35) };
+        Grid.SetRowSpan(washLayer, 3);
+        Grid.SetRowSpan(tint, 3);
+        root.Children.Add(washLayer);
+        root.Children.Add(tint);
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TopHeight) });
         root.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(BarHeight) });
@@ -431,7 +467,7 @@ sealed partial class PlayerWindow : Window
     static void Chrome(Window w, int caption)
     {
         IntPtr h = new WindowInteropHelper(w).Handle;
-        int on = 1, text = 0xD8D8D8, edge = 0x2A2A2A;
+        int on = 1, text = 0xD8D8D8, edge = 0x3C3C3C;
         try
         {
             Glass.DwmSetWindowAttribute(h, 20, ref on, 4);
@@ -444,12 +480,50 @@ sealed partial class PlayerWindow : Window
         catch { }
     }
 
-    // скруглённая панель на чёрном фоне окна
+    // стеклянная панель: чуть светлее фона, скругление как у виджета и светлый край
     static Border Plate(UIElement child)
     {
-        Border b = new Border { Background = PanelBack, CornerRadius = new CornerRadius(10), Child = child };
-        b.SizeChanged += (s, e) => b.Clip = new RectangleGeometry(new Rect(0, 0, b.ActualWidth, b.ActualHeight), 10, 10);
+        Border b = new Border { Background = PanelBack, BorderBrush = Edge(), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(20), Child = child };
+        b.SizeChanged += (s, e) => b.Clip = new RectangleGeometry(new Rect(0, 0, b.ActualWidth, b.ActualHeight), 20, 20);
         return b;
+    }
+
+    // край стекла: сверху слева светлее, как блик
+    static Brush Edge()
+    {
+        LinearGradientBrush g = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0x3A, 255, 255, 255), 0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0x12, 255, 255, 255), 0.5));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0x1E, 255, 255, 255), 1));
+        return g;
+    }
+
+    // ---------- цвета обложки под стеклом ----------
+    Grid washLayer;
+    Image washA, washB;
+    Rectangle tint;
+    bool washFront;
+    const double WashOpacity = 0.5;
+
+    static Image WashImage()
+    {
+        Image i = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, Effect = new BlurEffect { Radius = 90, RenderingBias = RenderingBias.Performance } };
+        RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.LowQuality);
+        return i;
+    }
+
+    // новая обложка проявляется поверх старой
+    void Wash(BitmapSource img)
+    {
+        Image next = washFront ? washA : washB, old = washFront ? washB : washA;
+        washFront = !washFront;
+        washLayer.Children.Remove(next);
+        washLayer.Children.Add(next);
+        next.Source = img;
+        Ui.Show(next, 0);
+        if (instant) { Ui.Show(next, img != null ? WashOpacity : 0); Ui.Show(old, 0); return; }
+        Ui.Fade(next, img != null ? WashOpacity : 0, 900);
+        Ui.Fade(old, 0, 900);
     }
 
     // узкое окно: левая колонка уже
@@ -463,22 +537,6 @@ sealed partial class PlayerWindow : Window
         loud.Width = narrowBar ? 84 : 104;
     }
 
-    // значок программы: тот же квадрат с переходом цвета и «играть», что у exe
-    static Border Brand(double size)
-    {
-        System.Windows.Shapes.Path tri = new System.Windows.Shapes.Path
-        {
-            Data = Geometry.Parse("M 0,0 L 0,12 L 10.4,6 Z"), Fill = Brushes.White, Stroke = Brushes.White, StrokeThickness = 2.2,
-            StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.Uniform, Width = size * 0.36, Height = size * 0.4,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(size * 0.07, 0, 0, 0)
-        };
-        return new Border
-        {
-            Width = size, Height = size, CornerRadius = new CornerRadius(size * 0.24), Child = tri, VerticalAlignment = VerticalAlignment.Center,
-            Background = new LinearGradientBrush(Color.FromRgb(0xEF, 0x77, 0x72), Color.FromRgb(0x88, 0x60, 0xE8), new Point(0, 0), new Point(1, 1))
-        };
-    }
-
     // ---------- слева: библиотека ----------
     UIElement SidePanel()
     {
@@ -486,10 +544,10 @@ sealed partial class PlayerWindow : Window
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        ScrollViewer sv = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Padding = new Thickness(8, 12, 2, 8) };
+        ScrollViewer sv = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Padding = new Thickness(8, 12, 8, 8) };
         Grid.SetRow(sv, 1);
         g.Children.Add(sv);
-        foot = new Border { Margin = new Thickness(8, 6, 8, 8), CornerRadius = new CornerRadius(8), Background = CardBack, Padding = new Thickness(10, 9, 6, 9) };
+        foot = new Border { Margin = new Thickness(8, 6, 8, 8), CornerRadius = new CornerRadius(14), Background = CardBack, Padding = new Thickness(10, 9, 6, 9) };
         Grid.SetRow(foot, 2);
         g.Children.Add(foot);
         return Plate(g);
@@ -573,15 +631,15 @@ sealed partial class PlayerWindow : Window
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0) };
-        words.Children.Add(Ui.Label(title, 14, chosen ? Gold : Ui.White, FontWeights.Normal, Ui.Text));
+        words.Children.Add(Ui.Label(title, 14, Ui.White, chosen ? FontWeights.SemiBold : FontWeights.Normal, Ui.Text));
         TextBlock s = Ui.Label(sub, 12, Ui.Faint, FontWeights.Normal, Ui.Text);
         s.Margin = new Thickness(0, 2, 0, 0);
         words.Children.Add(s);
         Grid.SetColumn(words, 1);
         g.Children.Add(tile);
         g.Children.Add(words);
-        SolidColorBrush bg = Ui.Brush((byte)(chosen ? 0x22 : 0), 255, 255, 255);
-        Border b = new Border { Child = g, CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 7, 8, 7), Background = bg, Cursor = Cursors.Hand };
+        SolidColorBrush bg = Ui.Brush((byte)(chosen ? 0x1F : 0), 255, 255, 255);
+        Border b = new Border { Child = g, CornerRadius = new CornerRadius(14), Padding = new Thickness(8, 7, 8, 7), Background = bg, Cursor = Cursors.Hand };
         b.MouseEnter += (x, e) => { if (!chosen) Ui.Tint(bg, Color.FromArgb(0x14, 255, 255, 255), 100); };
         b.MouseLeave += (x, e) => { if (!chosen) Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150); };
         b.MouseLeftButtonUp += (x, e) => Go(key);
@@ -592,11 +650,11 @@ sealed partial class PlayerWindow : Window
     FrameworkElement Tile(string glyph, Color from, Color to, string cover)
     {
         Grid g = new Grid { Width = 46, Height = 46 };
-        g.Children.Add(new Border { CornerRadius = new CornerRadius(6), Background = new LinearGradientBrush(from, to, new Point(0, 0), new Point(1, 1)) });
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(from) });
         g.Children.Add(Centered(Ui.Label(glyph, 17, Ui.White, FontWeights.Normal, Ui.Icons)));
         if (!string.IsNullOrEmpty(cover))
         {
-            Rectangle pic = new Rectangle { RadiusX = 6, RadiusY = 6 };
+            Rectangle pic = new Rectangle { RadiusX = 12, RadiusY = 12 };
             g.Children.Add(pic);
             string uri = cover;
             ImageSource got = Thumbs.Get("y:" + uri, () => Station.Picture(uri, "100x100"), img => pic.Fill = new ImageBrush(img) { Stretch = Stretch.UniformToFill });
@@ -623,7 +681,7 @@ sealed partial class PlayerWindow : Window
         Border avatar = new Border
         {
             Width = 34, Height = 34, CornerRadius = new CornerRadius(17), VerticalAlignment = VerticalAlignment.Center,
-            Background = new LinearGradientBrush(Color.FromRgb(0xEF, 0x77, 0x72), Color.FromRgb(0x88, 0x60, 0xE8), new Point(0, 0), new Point(1, 1))
+            Background = Ui.Brush(0x2A, 255, 255, 255)   // плоское стекло, как всё остальное
         };
         avatar.Child = signed && login.Length > 0 ? Centered(Ui.Label(login.Substring(0, 1).ToUpperInvariant(), 15, Ui.White, FontWeights.Bold, Ui.Text))
             : Centered(Ui.Label(UserGlyph, 14, Ui.White, FontWeights.Normal, Ui.Icons));
@@ -662,6 +720,7 @@ sealed partial class PlayerWindow : Window
         list.ItemTemplate = Xaml<DataTemplate>(RowTemplate);
         list.ItemContainerStyle = Xaml<Style>(ItemStyle);
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Hidden);   // без полосы — листается колесом и клавишами
         VirtualizingPanel.SetIsVirtualizing(list, true);
         VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
         VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel);
@@ -681,7 +740,7 @@ sealed partial class PlayerWindow : Window
         list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s, e) => { if (list.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); }));
         main.Children.Add(list);
 
-        page = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Visibility = Visibility.Collapsed, Content = pageStack };
+        page = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Visibility = Visibility.Collapsed, Content = pageStack };
         page.ScrollChanged += (s, e) => { if (page.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); };
         main.Children.Add(page);
 
@@ -727,6 +786,7 @@ sealed partial class PlayerWindow : Window
         if (one > room) size *= room / one;
         double all = TextWidth(title, size);
         if (all > room * 1.9) size *= room * 1.9 / all;
+        else if (all > room && all * 0.72 <= room) size *= room / all;   // короткое название — чуть мельче, но в одну строку
         heading.FontSize = Math.Max(22, Math.Floor(size));
         heading.MaxHeight = heading.FontSize * 2.9;   // две строки: межстрочный у этого шрифта — около 1,33 кегля
     }
@@ -743,11 +803,12 @@ sealed partial class PlayerWindow : Window
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
-        headArt = new Border { Width = 188, Height = 188, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Bottom };
-        headArt.Effect = new DropShadowEffect { BlurRadius = 40, ShadowDepth = 8, Direction = 270, Opacity = 0.5 };
+        headArt = new Border { Width = 188, Height = 188, CornerRadius = new CornerRadius(18), VerticalAlignment = VerticalAlignment.Bottom };
+        headGlow = new DropShadowEffect { BlurRadius = 70, ShadowDepth = 0, Opacity = 0.8, Color = Calm };
+        headArt.Effect = headGlow;
         Grid inside = new Grid();
         headGlyph = Centered(Ui.Label(Ui.Note, 66, Ui.White, FontWeights.Normal, Ui.Icons));
-        headPicture = new Rectangle { RadiusX = 8, RadiusY = 8 };
+        headPicture = new Rectangle { RadiusX = 18, RadiusY = 18 };
         inside.Children.Add(headGlyph);
         inside.Children.Add(headPicture);
         headArt.Child = inside;
@@ -773,14 +834,14 @@ sealed partial class PlayerWindow : Window
     {
         Grid bar = new Grid { Height = 58, VerticalAlignment = VerticalAlignment.Top };
         topTint = new SolidColorBrush(Color.FromRgb(0x1D, 0x2F, 0x5E));
-        topBack = new Border { Background = topTint, Opacity = 0, CornerRadius = new CornerRadius(10, 10, 0, 0), IsHitTestVisible = false };
+        topBack = new Border { Background = topTint, Opacity = 0, CornerRadius = new CornerRadius(20, 20, 0, 0), IsHitTestVisible = false };
         bar.Children.Add(topBack);
         Grid row = new Grid { Margin = new Thickness(20, 0, 16, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         StackPanel name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        topPlay = new RoundPlay(40, Gold, Ink);
+        topPlay = new RoundPlay(40, Brushes.White, Ink);
         topPlay.Click += () => { if (headPlay != null) headPlay(); };
         topTitle = Ui.Label("", 20, Ui.White, FontWeights.Bold, Ui.Display);
         topTitle.VerticalAlignment = VerticalAlignment.Center;
@@ -883,11 +944,11 @@ sealed partial class PlayerWindow : Window
         npGlow = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, IsHitTestVisible = false, Margin = new Thickness(18, 34, 18, 4), Effect = new BlurEffect { Radius = 60 } };
         Border plate = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            Background = new LinearGradientBrush(Color.FromRgb(0x34, 0x34, 0x3C), Color.FromRgb(0x1E, 0x1E, 0x24), new Point(0, 0), new Point(1, 1)),
+            CornerRadius = new CornerRadius(18),
+            Background = Ui.Brush(0x1A, 255, 255, 255),
             Child = Centered(Ui.Label(Ui.Note, 64, Ui.Faint, FontWeights.Normal, Ui.Icons))
         };
-        npPicture = new Rectangle { RadiusX = 10, RadiusY = 10 };
+        npPicture = new Rectangle { RadiusX = 18, RadiusY = 18 };
         npArt.Children.Add(npGlow);
         npArt.Children.Add(plate);
         npArt.Children.Add(npPicture);
@@ -933,7 +994,7 @@ sealed partial class PlayerWindow : Window
         where.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         where.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Border disc = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Background = Ui.Brush(0x24, 255, 255, 255) };
-        disc.Child = Centered(Ui.Label(Ui.Speaker, 16, Gold, FontWeights.Normal, Ui.Icons));
+        disc.Child = Centered(Ui.Label(Ui.Speaker, 16, Ui.White, FontWeights.Normal, Ui.Icons));
         StackPanel wt = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         whereName = Ui.Label("", 14, Ui.White, FontWeights.SemiBold, Ui.Text);
         whereNote = Ui.Label("", 12, Ui.Dim, FontWeights.Normal, Ui.Text);
@@ -980,9 +1041,9 @@ sealed partial class PlayerWindow : Window
         nr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         nr.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         Grid pic = new Grid { Width = 48, Height = 48 };
-        pic.Children.Add(new Border { CornerRadius = new CornerRadius(4), Background = TileBack });
+        pic.Children.Add(new Border { CornerRadius = new CornerRadius(10), Background = TileBack });
         pic.Children.Add(Centered(Ui.Label(Ui.Note, 16, Ui.Faint, FontWeights.Normal, Ui.Icons)));
-        nextPicture = new Rectangle { RadiusX = 4, RadiusY = 4 };
+        nextPicture = new Rectangle { RadiusX = 10, RadiusY = 10 };
         pic.Children.Add(nextPicture);
         nr.Children.Add(pic);
         StackPanel nt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
@@ -1000,7 +1061,7 @@ sealed partial class PlayerWindow : Window
         nextCard.MouseLeftButtonUp += (s, e) => Go("queue");
         p.Children.Add(nextCard);
 
-        trackScroll = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+        trackScroll = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
         Grid.SetRow(trackScroll, 1);
         g.Children.Add(trackScroll);
         UIElement words = LyricsView();
@@ -1012,7 +1073,7 @@ sealed partial class PlayerWindow : Window
     static Border Card(UIElement child)
     {
         SolidColorBrush bg = Ui.Brush(0x14, 255, 255, 255);
-        Border b = new Border { Background = bg, CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 12, 14, 14), Margin = new Thickness(0, 14, 0, 0), Child = child };
+        Border b = new Border { Background = bg, BorderBrush = Ui.Brush(0x14, 255, 255, 255), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = new Thickness(14, 12, 14, 14), Margin = new Thickness(0, 14, 0, 0), Child = child };
         b.MouseEnter += (s, e) => { if (b.Cursor == Cursors.Hand) Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100); };
         b.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0x14, 255, 255, 255), 150);
         return b;
@@ -1053,9 +1114,11 @@ sealed partial class PlayerWindow : Window
         left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid cover = new Grid { Width = 58, Height = 58, Cursor = Cursors.Hand };
-        cover.Children.Add(new Border { CornerRadius = new CornerRadius(6), Background = TileBack });
+        barGlow = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 0, Opacity = 0, Color = Calm };
+        cover.Effect = barGlow;
+        cover.Children.Add(new Border { CornerRadius = new CornerRadius(12), Background = TileBack });
         cover.Children.Add(Centered(Ui.Label(Ui.Note, 22, Ui.Faint, FontWeights.Normal, Ui.Icons)));
-        barPicture = new Rectangle { RadiusX = 6, RadiusY = 6 };
+        barPicture = new Rectangle { RadiusX = 12, RadiusY = 12 };
         cover.Children.Add(barPicture);
         Ui.Tip(cover, "Панель «Сейчас играет»");
         cover.MouseLeftButtonUp += (s, e) => ShowPane(!Library.NowPane);
@@ -1172,7 +1235,7 @@ sealed partial class PlayerWindow : Window
         loud.Moved += () => { if ((DateTime.UtcNow - loudAt).TotalMilliseconds < 80) return; loudAt = DateTime.UtcNow; Loudness(loud.Frac); };
         loud.Seek += f => Loudness(f);
         bar.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta); };
-        return new Border { Background = Black, Child = bar };
+        return new Border { Background = PanelBack, BorderBrush = Edge(), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(20), Margin = new Thickness(8, 8, 8, 8), Child = bar };
     }
 
     UIElement Toaster()
@@ -1187,7 +1250,8 @@ sealed partial class PlayerWindow : Window
         p.Children.Add(toastText);
         toast = new Border
         {
-            Child = p, Background = Ui.Brush(0xF8, 0x2E, 0x2E, 0x33), CornerRadius = new CornerRadius(20), Padding = new Thickness(16, 10, 20, 11),
+            Child = p, Background = Ui.Brush(0xEB, 0x12, 0x14, 0x19), BorderBrush = Ui.Brush(0x2E, 255, 255, 255), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 10, 20, 11),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 22),
             Opacity = 0, IsHitTestVisible = false, Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = 0.5 }
         };
@@ -1198,7 +1262,7 @@ sealed partial class PlayerWindow : Window
     {
         toastText.Text = text;
         toastGlyph.Text = ok ? Ui.Check : Ui.Warning;
-        toastGlyph.Foreground = ok ? Gold : Ui.Love;
+        toastGlyph.Foreground = ok ? Ui.White : Ui.Love;
         Ui.Fade(toast, 1, 140);
         toastHide.Stop();
         toastHide.Start();
@@ -1289,7 +1353,8 @@ sealed partial class PlayerWindow : Window
         info.Text = "";
         headGlyph.Text = glyph;
         headArt.Visibility = view == "search" ? Visibility.Collapsed : Visibility.Visible;
-        headArt.Background = new LinearGradientBrush(from, to, new Point(0, 0), new Point(1, 1));
+        headArt.Background = new SolidColorBrush(from);
+        headGlow.Color = from;
         HeadTint(Ui.Deep(from, 0.62));
         HeadCover("");
     }
@@ -1303,7 +1368,9 @@ sealed partial class PlayerWindow : Window
         {
             if (headCover != uri || img == null) return;
             headPicture.Fill = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
-            HeadTint(Ui.Deep(Ui.AccentOf(img), 0.5));
+            Color a = Ui.AccentOf(img);
+            headGlow.Color = a;
+            HeadTint(Ui.Deep(a, 0.5));
         });
     }
 
@@ -1311,6 +1378,9 @@ sealed partial class PlayerWindow : Window
     void HeadTint(Color c)
     {
         Color bar = Ui.Deep(c, 0.72);
+        /* на стекле цвет шапки полупрозрачный; верхняя полоса, когда шапка уехала, — почти плотная */
+        c = Color.FromArgb(0x96, c.R, c.G, c.B);
+        bar = Color.FromArgb(0xF2, bar.R, bar.G, bar.B);
         if (instant)
         {
             headStop.BeginAnimation(GradientStop.ColorProperty, null);
@@ -1414,7 +1484,7 @@ sealed partial class PlayerWindow : Window
 
     RoundPlay BigPlay(Action act)
     {
-        RoundPlay b = new RoundPlay(56, Gold, Ink) { Margin = new Thickness(0, 0, 20, 0), VerticalAlignment = VerticalAlignment.Center };
+        RoundPlay b = new RoundPlay(56, Brushes.White, Ink) { Margin = new Thickness(0, 0, 20, 0), VerticalAlignment = VerticalAlignment.Center };
         b.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Direction = 270, Opacity = 0.4 };
         b.Click += act;
         return b;
@@ -1459,7 +1529,7 @@ sealed partial class PlayerWindow : Window
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            TextBlock icon = Ui.Label(FolderGlyph, 17, Gold, FontWeights.Normal, Ui.Icons);
+            TextBlock icon = Ui.Label(FolderGlyph, 17, Ui.White, FontWeights.Normal, Ui.Icons);
             icon.VerticalAlignment = VerticalAlignment.Center;
             icon.Margin = new Thickness(14, 0, 0, 0);
             TextBlock t = Ui.Label(folder + (Directory.Exists(folder) ? "" : "  — не найдена"), 14, Ui.White, FontWeights.Normal, Ui.Text);
@@ -1471,7 +1541,7 @@ sealed partial class PlayerWindow : Window
             g.Children.Add(icon);
             g.Children.Add(t);
             g.Children.Add(remove);
-            p.Children.Add(new Border { Child = g, Background = CardBack, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8) });
+            p.Children.Add(new Border { Child = g, Background = CardBack, CornerRadius = new CornerRadius(16), Margin = new Thickness(0, 0, 0, 8) });
         }
         p.Children.Add(Paragraph("Файлы и папки можно просто перетащить в это окно."));
         return p;
@@ -1801,8 +1871,8 @@ sealed partial class PlayerWindow : Window
     {
         return new Border
         {
-            Child = items, Background = MenuBack, CornerRadius = new CornerRadius(8), Padding = new Thickness(4), Margin = new Thickness(12),
-            BorderBrush = Ui.Brush(0x14, 255, 255, 255), BorderThickness = new Thickness(1),
+            Child = items, Background = MenuBack, CornerRadius = new CornerRadius(12), Padding = new Thickness(4), Margin = new Thickness(12),
+            BorderBrush = Ui.Brush(0x26, 255, 255, 255), BorderThickness = new Thickness(1),
             Effect = new DropShadowEffect { BlurRadius = 20, ShadowDepth = 4, Opacity = 0.55 }
         };
     }
@@ -1817,7 +1887,7 @@ sealed partial class PlayerWindow : Window
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        TextBlock icon = Ui.Label(glyph, 12, Gold, FontWeights.Normal, Ui.Icons);
+        TextBlock icon = Ui.Label(glyph, 12, Ui.White, FontWeights.Normal, Ui.Icons);
         icon.VerticalAlignment = VerticalAlignment.Center;
         icon.Margin = new Thickness(11, 1, 0, 0);
         TextBlock t = Ui.Label(text, 13.5, Ui.White, FontWeights.Normal, Ui.Text);
@@ -1832,7 +1902,7 @@ sealed partial class PlayerWindow : Window
         g.Children.Add(t);
         g.Children.Add(v);
         SolidColorBrush bg = Ui.Brush(0, 255, 255, 255);
-        Border b = new Border { Child = g, CornerRadius = new CornerRadius(4), Background = bg, Cursor = Cursors.Hand };
+        Border b = new Border { Child = g, CornerRadius = new CornerRadius(8), Background = bg, Cursor = Cursors.Hand };
         b.MouseEnter += (x, e) => Ui.Tint(bg, Color.FromArgb(0x1A, 255, 255, 255), 80);
         b.MouseLeave += (x, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 120);
         b.MouseLeftButtonUp += (x, e) => { e.Handled = true; if (closes && menu != null) menu.IsOpen = false; act(); };
@@ -2167,18 +2237,31 @@ sealed partial class PlayerWindow : Window
         Window d = new Window
         {
             Title = "Resonance", Width = 420, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
-            Background = Ui.Brush(255, 0x1F, 0x1F, 0x1F), Foreground = Ui.White, FontFamily = Ui.Text,
+            Background = Brushes.Transparent, Foreground = Ui.White, FontFamily = Ui.Text,
             WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen
         };
         if (IsVisible) d.Owner = this;
         System.Windows.Shell.WindowChrome.SetWindowChrome(d, new System.Windows.Shell.WindowChrome
         {
-            CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0, 0, 0, 1), UseAeroCaptionButtons = false
+            CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(-1), UseAeroCaptionButtons = false
         });
         d.MouseLeftButtonDown += (s, e) => { try { d.DragMove(); } catch { } };
         d.Resources.Add(typeof(TextBox), Xaml<Style>(BoxStyle));
-        d.SourceInitialized += (s, e) => Chrome(d, 0x1F1F1F);
+        d.SourceInitialized += (s, e) =>
+        {
+            Chrome(d, 0x1F1F1F);
+            if (!Frost(d)) d.Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x1E, 0x25));
+        };
         return d;
+    }
+
+    // содержимое окошка на затемнённом стекле
+    static UIElement Frosted(UIElement content)
+    {
+        Grid g = new Grid();
+        g.Children.Add(new Rectangle { Fill = new LinearGradientBrush(Color.FromArgb(0xB4, 0x16, 0x18, 0x1F), Color.FromArgb(0xD8, 0x0E, 0x10, 0x15), 35) });
+        g.Children.Add(content);
+        return g;
     }
 
     static StackPanel Buttons(Window d, string yes, Action accept)
@@ -2202,7 +2285,7 @@ sealed partial class PlayerWindow : Window
         bool ok = false;
         Action accept = () => { ok = true; d.Close(); };
         p.Children.Add(Buttons(d, "Готово", accept));
-        d.Content = p;
+        d.Content = Frosted(p);
         d.PreviewKeyDown += (s, e) => { if (e.Key == Key.Enter) { e.Handled = true; accept(); } else if (e.Key == Key.Escape) d.Close(); };
         d.Loaded += (s, e) => { box.Focus(); box.SelectAll(); };
         d.ShowDialog();
@@ -2220,7 +2303,7 @@ sealed partial class PlayerWindow : Window
         bool ok = false;
         Action accept = () => { ok = true; d.Close(); };
         p.Children.Add(Buttons(d, yes, accept));
-        d.Content = p;
+        d.Content = Frosted(p);
         d.PreviewKeyDown += (s, e) => { if (e.Key == Key.Enter) { e.Handled = true; accept(); } else if (e.Key == Key.Escape) d.Close(); };
         d.ShowDialog();
         return ok;
@@ -2242,10 +2325,10 @@ sealed partial class PlayerWindow : Window
         Border b = new Border
         {
             Child = p, CornerRadius = new CornerRadius(18), Padding = new Thickness(16, 8, 17, 9), Margin = new Thickness(0, 0, 10, 0),
-            Background = primary ? new SolidColorBrush(GoldColor) : (Brush)Brushes.Transparent, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center
+            Background = primary ? Brushes.White : Ui.Brush(0x16, 255, 255, 255), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center
         };
         if (!primary) { b.BorderBrush = Outline; b.BorderThickness = new Thickness(1); }
-        b.MouseEnter += (s, e) => { if (primary) b.Opacity = 0.88; else b.BorderBrush = Brushes.White; };
+        b.MouseEnter += (s, e) => { if (primary) b.Opacity = 0.88; else b.BorderBrush = Ui.Brush(0x80, 255, 255, 255); };
         b.MouseLeave += (s, e) => { b.Opacity = 1; if (!primary) b.BorderBrush = Outline; };
         b.MouseLeftButtonUp += (s, e) => { e.Handled = true; act(); };
         return b;
@@ -2384,6 +2467,7 @@ sealed partial class PlayerWindow : Window
         bool own = !track || s.Source == Engine.Id;
         sourceName.Text = own ? "" : s.Source.Length == 0 ? "Станция" : Players.Title(s.Source);
         sourceName.Visibility = own || narrowBar ? Visibility.Collapsed : Visibility.Visible;
+        sourceName.Foreground = Gold;
         sourceButton.GlyphBrush = own ? Ui.Dim : Gold;
         string cover = track ? s.Cover : "";
         if (cover == barCover) return;
@@ -2402,12 +2486,18 @@ sealed partial class PlayerWindow : Window
         npGlow.Opacity = img != null ? 0.75 : 0;
         Color accent = img != null ? Ui.AccentOf(img) : Colors.White;
         seek.Accent = accent;
+        SetAccent(img != null ? accent : Calm);
+        barGlow.Color = accent;
+        barGlow.Opacity = img != null ? 0.75 : 0;
+        Wash(img);
         PaneTint(img != null ? Ui.Deep(accent, 0.45) : Color.FromRgb(0x2E, 0x2E, 0x36));
-        lyricsTint.Color = img != null ? Ui.Deep(accent, 0.4) : Color.FromRgb(0x2A, 0x2A, 0x33);
+        Color deep = Ui.Deep(accent, 0.45);
+        lyricsTint.Color = img != null ? Color.FromArgb(0x66, deep.R, deep.G, deep.B) : Color.FromArgb(0x14, 255, 255, 255);
     }
 
     void PaneTint(Color c)
     {
+        c = Color.FromArgb(0x7A, c.R, c.G, c.B);   // на стекле — полупрозрачно
         if (instant) { paneStop.BeginAnimation(GradientStop.ColorProperty, null); paneStop.Color = c; return; }
         paneStop.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(c, TimeSpan.FromMilliseconds(600)));
     }
@@ -2553,6 +2643,7 @@ sealed partial class PlayerWindow : Window
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
         else if (e.Key == Key.Escape && typing) { ClearSearch(); list.Focus(); }
+        else if (e.Key == Key.System && e.SystemKey == Key.F4) Close();
         else if (e.Key == Key.System && e.SystemKey == Key.Left) Travel(-1);
         else if (e.Key == Key.System && e.SystemKey == Key.Right) Travel(1);
         else if (!typing && e.Key == Key.Space) PlayPause();
@@ -2670,7 +2761,9 @@ sealed partial class PlayerWindow : Window
         FrameworkElement root = (FrameworkElement)Content;
         Content = null;
         Fit(width);
-        Border stage = new Border { Background = Black, Child = root, Resources = Resources };
+        Grid stage = new Grid { Resources = Resources };
+        stage.Children.Add(Desktop());
+        stage.Children.Add(root);
         System.Windows.Documents.TextElement.SetForeground(stage, Ui.White);
         System.Windows.Documents.TextElement.SetFontFamily(stage, Ui.Text);
         stage.Measure(new Size(width, height));
@@ -2678,6 +2771,17 @@ sealed partial class PlayerWindow : Window
         stage.UpdateLayout();
         for (int i = 0; i < (words ? 12 : 4); i++) { Wait(500); Refresh(); stage.UpdateLayout(); }
         Save(stage, width, height, 1, file);
+    }
+
+    // как будто под окном рабочий стол, размытый Windows
+    static UIElement Desktop()
+    {
+        Grid d = new Grid { Background = new LinearGradientBrush(Color.FromRgb(0x1B, 0x2A, 0x5C), Color.FromRgb(0x3A, 0x1C, 0x4A), 30), ClipToBounds = true };
+        d.Children.Add(new Ellipse { Width = 760, Height = 560, Fill = new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0xD1)), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(-160, -120, 0, 0) });
+        d.Children.Add(new Ellipse { Width = 680, Height = 600, Fill = new SolidColorBrush(Color.FromRgb(0xC2, 0x4E, 0x8E)), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -140, -160) });
+        d.Children.Add(new Ellipse { Width = 420, Height = 380, Fill = new SolidColorBrush(Color.FromRgb(0x1F, 0xA8, 0x8E)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(200, 0, 0, 120) });
+        d.Effect = new BlurEffect { Radius = 140 };
+        return d;
     }
 
     static void Save(FrameworkElement stage, int width, int height, double scale, string file)
@@ -2727,11 +2831,11 @@ sealed partial class PlayerWindow : Window
   <Setter Property='Foreground' Value='White'/><Setter Property='CaretBrush' Value='White'/><Setter Property='FontSize' Value='13.5'/>
   <Setter Property='Template'><Setter.Value>
     <ControlTemplate TargetType='TextBox'>
-      <Border x:Name='box' CornerRadius='19' Background='#FF242424' BorderBrush='#00FFFFFF' BorderThickness='1.5'>
+      <Border x:Name='box' CornerRadius='19' Background='#18FFFFFF' BorderBrush='#22FFFFFF' BorderThickness='1.5'>
         <ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='Center' Focusable='False'/>
       </Border>
       <ControlTemplate.Triggers>
-        <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='box' Property='Background' Value='#FF2A2A2A'/><Setter TargetName='box' Property='BorderBrush' Value='#30FFFFFF'/></Trigger>
+        <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='box' Property='Background' Value='#22FFFFFF'/><Setter TargetName='box' Property='BorderBrush' Value='#36FFFFFF'/></Trigger>
         <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#D0FFFFFF'/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -2751,7 +2855,7 @@ sealed partial class PlayerWindow : Window
   <Setter Property='Margin' Value='12,0,12,0'/>
   <Setter Property='Template'><Setter.Value>
     <ControlTemplate TargetType='ListBoxItem'>
-      <Border x:Name='bg' CornerRadius='6' Background='Transparent' Padding='12,0,12,0'><ContentPresenter/></Border>
+      <Border x:Name='bg' CornerRadius='12' Background='Transparent' Padding='12,0,12,0'><ContentPresenter/></Border>
       <ControlTemplate.Triggers>
         <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='bg' Property='Background' Value='#14FFFFFF'/></Trigger>
         <Trigger Property='IsSelected' Value='True'><Setter TargetName='bg' Property='Background' Value='#2EFFFFFF'/></Trigger>
@@ -2766,21 +2870,21 @@ sealed partial class PlayerWindow : Window
       <ColumnDefinition Width='40'/><ColumnDefinition Width='1.3*'/><ColumnDefinition Width='{DynamicResource AlbumCol}'/><ColumnDefinition Width='64'/>
     </Grid.ColumnDefinitions>
     <TextBlock x:Name='num' Text='{Binding Number}' Foreground='#99FFFFFF' FontSize='14' VerticalAlignment='Center' HorizontalAlignment='Center' Margin='0,0,10,0'/>
-    <TextBlock x:Name='mark' Text='&#xE767;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='#FFFFDB4D' FontSize='13' VerticalAlignment='Center' HorizontalAlignment='Center' Margin='0,0,10,0' Visibility='Collapsed'/>
+    <TextBlock x:Name='mark' Text='&#xE767;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='{DynamicResource AccentBrush}' FontSize='13' VerticalAlignment='Center' HorizontalAlignment='Center' Margin='0,0,10,0' Visibility='Collapsed'/>
     <Grid x:Name='eq' Width='14' Height='13' VerticalAlignment='Center' HorizontalAlignment='Center' Margin='0,0,10,0' Visibility='Collapsed'>
-      <Rectangle x:Name='e1' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='#FFFFDB4D' HorizontalAlignment='Left' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.5'/></Rectangle.RenderTransform></Rectangle>
-      <Rectangle x:Name='e2' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='#FFFFDB4D' HorizontalAlignment='Center' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.9'/></Rectangle.RenderTransform></Rectangle>
-      <Rectangle x:Name='e3' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='#FFFFDB4D' HorizontalAlignment='Right' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.65'/></Rectangle.RenderTransform></Rectangle>
+      <Rectangle x:Name='e1' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='{DynamicResource AccentBrush}' HorizontalAlignment='Left' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.5'/></Rectangle.RenderTransform></Rectangle>
+      <Rectangle x:Name='e2' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='{DynamicResource AccentBrush}' HorizontalAlignment='Center' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.9'/></Rectangle.RenderTransform></Rectangle>
+      <Rectangle x:Name='e3' Width='3' Height='13' RadiusX='1' RadiusY='1' Fill='{DynamicResource AccentBrush}' HorizontalAlignment='Right' VerticalAlignment='Bottom' RenderTransformOrigin='0.5,1'><Rectangle.RenderTransform><ScaleTransform ScaleY='0.65'/></Rectangle.RenderTransform></Rectangle>
     </Grid>
     <Border x:Name='hover' Tag='play' Background='Transparent' Width='30' Height='30' VerticalAlignment='Center' HorizontalAlignment='Center' Margin='0,0,10,0' Visibility='Collapsed' Cursor='Hand'>
       <Path Data='M 0,0 L 0,12 L 10.4,6 Z' Fill='White' Stroke='White' StrokeThickness='1' StrokeLineJoin='Round' Stretch='Uniform' Width='11' Height='13' Margin='2,0,0,0'/>
     </Border>
     <Grid Grid.Column='1' Margin='0,0,16,0'>
       <Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions>
-      <Border Width='40' Height='40' CornerRadius='4' Background='#FF282828' VerticalAlignment='Center'>
+      <Border Width='40' Height='40' CornerRadius='8' Background='#1FFFFFFF' VerticalAlignment='Center'>
         <Grid>
           <TextBlock Text='&#xE8D6;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='15' Foreground='#59FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
-          <Rectangle RadiusX='4' RadiusY='4'><Rectangle.Fill><ImageBrush ImageSource='{Binding Art}' Stretch='UniformToFill'/></Rectangle.Fill></Rectangle>
+          <Rectangle RadiusX='8' RadiusY='8'><Rectangle.Fill><ImageBrush ImageSource='{Binding Art}' Stretch='UniformToFill'/></Rectangle.Fill></Rectangle>
         </Grid>
       </Border>
       <StackPanel Grid.Column='1' VerticalAlignment='Center' Margin='12,0,0,0'>
@@ -2793,7 +2897,7 @@ sealed partial class PlayerWindow : Window
   </Grid>
   <DataTemplate.Triggers>
     <DataTrigger Binding='{Binding Current}' Value='True'>
-      <Setter TargetName='title' Property='Foreground' Value='#FFFFDB4D'/>
+      <Setter TargetName='title' Property='Foreground' Value='{DynamicResource AccentBrush}'/>
       <Setter TargetName='num' Property='Visibility' Value='Collapsed'/>
       <Setter TargetName='mark' Property='Visibility' Value='Visible'/>
     </DataTrigger>

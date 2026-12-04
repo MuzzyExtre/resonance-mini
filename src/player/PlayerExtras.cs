@@ -90,9 +90,9 @@ sealed partial class PlayerWindow
         Grid g = new Grid();
         g.Children.Add(lyricsScroll);
         g.Children.Add(lyricsNote);
-        lyricsTint = new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x33));
-        lyricsBox = new Border { Child = g, Visibility = Visibility.Collapsed, Margin = new Thickness(12, 4, 12, 12), CornerRadius = new CornerRadius(10), Background = lyricsTint };
-        lyricsBox.SizeChanged += (s, e) => lyricsBox.Clip = new RectangleGeometry(new Rect(0, 0, lyricsBox.ActualWidth, lyricsBox.ActualHeight), 10, 10);
+        lyricsTint = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255));
+        lyricsBox = new Border { Child = g, Visibility = Visibility.Collapsed, Margin = new Thickness(12, 4, 12, 12), CornerRadius = new CornerRadius(18), Background = lyricsTint };
+        lyricsBox.SizeChanged += (s, e) => lyricsBox.Clip = new RectangleGeometry(new Rect(0, 0, lyricsBox.ActualWidth, lyricsBox.ActualHeight), 18, 18);
         lyricsGlide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         lyricsGlide.Tick += (s, e) =>
         {
@@ -292,6 +292,7 @@ sealed partial class PlayerWindow
         bool on = SleepOn;
         sleepButton.GlyphBrush = on ? Gold : Ui.Dim;
         sleepLeft.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        sleepLeft.Foreground = Gold;
         sleepLeft.Text = sleepAfterTrack ? "трек" : on ? SleepLeft() : "";
     }
 

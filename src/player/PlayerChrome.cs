@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 using System.Windows.Threading;
@@ -27,13 +28,45 @@ sealed partial class PlayerWindow
     string query = "", beforeSearch = "all";
 
     [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int index, uint dpi);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr h, int msg, IntPtr w, IntPtr l);
 
-    // своя рамка: Windows рисует только тень, скругление и края для растягивания, всё остальное — окно само
+    /* стекло Windows 11 — акрил под всем окном: размыто то, что под ним, как у виджета. Без системного меню Windows
+       не рисует свои кнопки окна поверх наших. false — акрила нет (Windows 10), тогда фон плотный */
+    static bool Frost(Window w)
+    {
+        IntPtr h = new WindowInteropHelper(w).Handle;
+        int acrylic = 3, dark = 1;
+        try
+        {
+            Glass.DwmSetWindowAttribute(h, 20, ref dark, 4);
+            if (Glass.DwmSetWindowAttribute(h, 38, ref acrylic, 4) != 0) return false;
+        }
+        catch { return false; }
+        SetWindowLong(h, -16, GetWindowLong(h, -16) & ~0x00080000);   // без WS_SYSMENU
+        /* свой цвет заголовка на стекле Windows рисует отдельной полосой сверху — возвращаем обычный */
+        int plain = unchecked((int)0xFFFFFFFF);
+        Glass.DwmSetWindowAttribute(h, 35, ref plain, 4);
+        HwndSource src = HwndSource.FromHwnd(h);
+        if (src != null) src.AddHook(KeepLit);
+        return true;
+    }
+
+    // Windows гасит акрил у окна не в фокусе — для неё окно всегда «активно», стекло не пропадает
+    static IntPtr KeepLit(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
+    {
+        if (msg != 0x86) return IntPtr.Zero;   // WM_NCACTIVATE
+        handled = true;
+        return DefWindowProc(h, msg, (IntPtr)1, (IntPtr)(-1));
+    }
+
+    // своя рамка: Windows рисует тень, скругление, края для растягивания и размытие под всем окном (стекло), остальное — окно само
     void Frameless()
     {
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
-            CaptionHeight = TopHeight, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1),
+            CaptionHeight = TopHeight, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(-1),
             UseAeroCaptionButtons = false
         });
         StateChanged += (s, e) => FitState();
@@ -59,7 +92,7 @@ sealed partial class PlayerWindow
         return new Thickness(px / scale);
     }
 
-    // верхняя полоса вместо заголовка: значок, назад и вперёд, поиск, кнопки окна. За пустое место окно тянется
+    // верхняя полоса вместо заголовка: назад и вперёд, поиск, кнопки окна. За пустое место окно тянется
     UIElement TopRow()
     {
         Grid row = new Grid { Height = TopHeight };
@@ -67,11 +100,10 @@ sealed partial class PlayerWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
 
-        StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
-        left.Children.Add(Brand(26));
+        StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
         backButton = new IconButton(BackGlyph, 34, 13, false);
         forwardButton = new IconButton(ForwardGlyph, 34, 13, false);
-        backButton.Margin = new Thickness(16, 0, 2, 0);
+        backButton.Margin = new Thickness(0, 0, 2, 0);
         Ui.Tip(backButton, "Назад (Alt + ←)");
         Ui.Tip(forwardButton, "Вперёд (Alt + →)");
         backButton.Click += () => Travel(-1);
