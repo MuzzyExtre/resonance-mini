@@ -81,6 +81,18 @@ static class Downloads
         return YouTubeMusic.IsVideoId(id) ? FindFile(YouTubePrefix + id) : null;
     }
 
+    public static string YandexId(string path)
+    {
+        if (!Mine(path)) return "";
+        lock (sync)
+        {
+            Load();
+            foreach (var file in files)
+                if (IsId(file.Key) && string.Equals(file.Value, path, StringComparison.OrdinalIgnoreCase)) return file.Key;
+        }
+        return "";
+    }
+
     static string FindFile(string id)
     {
         string f;

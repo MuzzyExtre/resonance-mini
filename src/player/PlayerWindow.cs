@@ -317,6 +317,7 @@ sealed partial class PlayerWindow : Window
     Action headPlay;                          // большая кнопка «играть» в шапке раздела
     Popup menu;
     ContextMenu settingsMenu;
+    bool transferringToStation;
     Func<Snapshot> snapper;
     Snapshot now = new Snapshot();            // что сейчас играет, где бы ни играло
     double volume = -1, muteFrom = 0.5;
@@ -2052,6 +2053,52 @@ sealed partial class PlayerWindow : Window
         RunOnStation(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title);
     }
 
+    bool AddTransferToStation(StackPanel items, Snapshot station)
+    {
+        Song song = Engine.Current;
+        if (station.Phase != "connected" || song == null || !now.HasTrack || !now.Playing || now.Source != Engine.Id) return false;
+        string id = song.Local ? Downloads.YandexId(song.Location) : song.Id;
+        if (id.Length == 0) return false;
+        items.Children.Add(Item("Перенести на Станцию", () => TransferToStation(song, id), true));
+        return true;
+    }
+
+    async void TransferToStation(Song song, string id)
+    {
+        if (transferringToStation) return;
+        Snapshot own = Engine.Snap();
+        if (own == null || !own.Playing || !ReferenceEquals(Engine.Current, song))
+        {
+            Toast("Текущий трек изменился", false);
+            return;
+        }
+
+        double position = Math.Max(0, own.Progress);
+        if (own.Duration > 0) position = Math.Min(position, Math.Max(0, own.Duration - 1));
+        transferringToStation = true;
+        Toast("Переношу трек на Станцию…", true);
+        try
+        {
+            string message = await Task.Run(() => Station.TransferTrack(id, position, () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!ReferenceEquals(Engine.Current, song)) return;
+                PauseOwn();
+                stationSourceView = "";
+                stationWaveId = "";
+                Sources.FollowStation();
+                if (Sources.Choice == Sources.Own) Choose(Sources.Auto);
+                else Refresh();
+            }))));
+            Toast(message ?? "Трек играет на Станции", message == null);
+        }
+        catch (Exception e)
+        {
+            Station.Log("Станция: перенос трека — " + e.GetType().Name);
+            Toast("Не удалось перенести трек на Станцию", false);
+        }
+        finally { transferringToStation = false; }
+    }
+
     // Команда Станции в фоне; null — команда отправлена.
     void RunOnStation(Func<string> act, string done, string section = "", string wave = "")
     {
@@ -2373,6 +2420,7 @@ sealed partial class PlayerWindow : Window
         StackPanel items = new StackPanel { MinWidth = 290 };
         items.Children.Add(Caption("Что показывать и чем управлять"));
         Snapshot st = Station.Snap();
+        if (AddTransferToStation(items, st)) items.Children.Add(Rule());
         bool linked = Sources.Linked(st);
         string choice = Sources.Choice;
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
@@ -2503,11 +2551,13 @@ sealed partial class PlayerWindow : Window
     StackPanel TrackItems()
     {
         StackPanel items = new StackPanel { MinWidth = 250 };
+        bool transfer = AddTransferToStation(items, Station.Snap());
         if (!now.HasTrack || !now.CanRate)
         {
-            items.Children.Add(Note("Этот трек не из Яндекс Музыки — оценить и поделиться не получится"));
+            if (!transfer) items.Children.Add(Note("Этот трек не из Яндекс Музыки — оценить и поделиться не получится"));
             return items;
         }
+        if (transfer) items.Children.Add(Rule());
         items.Children.Add(Item(liked ? "Убрать из «Мне нравится»" : "Добавить в «Мне нравится»", () => Rate(true), true));
         items.Children.Add(Item(disliked ? "Снять дизлайк" : "Не нравится", () => Rate(false), true));
         AddTrackWave(items, now.Id, now.Title, now.Artist, Library.YmHere);

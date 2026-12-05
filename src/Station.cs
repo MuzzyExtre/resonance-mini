@@ -496,7 +496,13 @@ static partial class Station
         }
         finally
         {
-            lock (sync) { if (socket == ws) socket = null; player = null; playing = false; }
+            lock (sync)
+            {
+                if (socket == ws) socket = null;
+                player = null;
+                playing = false;
+                Monitor.PulseAll(sync);
+            }
             try { ws.Abort(); } catch { }
             ws.Dispose();
         }
@@ -515,25 +521,32 @@ static partial class Station
             stateAt = DateTime.UtcNow;
             seq++;
             id = player != null ? Str(player, "id") : "";
+            Monitor.PulseAll(sync);
         }
         /* новый трек — заодно освежаем лайки: их могли поставить голосом или в телефоне */
         if (id != libraryTrack) { libraryTrack = id; if (IsTrackId(id)) RefreshLibrary(); }
     }
 
-    static bool Send(Dictionary<string, object> payload)
+    static bool Send(Dictionary<string, object> payload, ClientWebSocket connection = null, string track = null)
     {
-        ClientWebSocket ws;
-        string token;
-        lock (sync) { ws = socket; token = devToken; }
-        if (ws == null || ws.State != WebSocketState.Open) return false;
-        Dictionary<string, object> m = new Dictionary<string, object>();
-        m["conversationToken"] = token;
-        m["id"] = Guid.NewGuid().ToString();
-        m["payload"] = payload;
-        m["sentTime"] = (long)(DateTime.UtcNow - Epoch).TotalMilliseconds;
-        byte[] b = Encoding.UTF8.GetBytes(Json.Serialize(m));
         lock (sendLock)
         {
+            ClientWebSocket ws;
+            string token;
+            lock (sync)
+            {
+                ws = socket;
+                token = devToken;
+                if (connection != null && (ws != connection || phase != "connected")) return false;
+                if (track != null && (!playing || Str(player, "id") != track)) return false;
+            }
+            if (ws == null || ws.State != WebSocketState.Open) return false;
+            var message = new Dictionary<string, object>
+            {
+                { "conversationToken", token }, { "id", Guid.NewGuid().ToString() }, { "payload", payload },
+                { "sentTime", (long)(DateTime.UtcNow - Epoch).TotalMilliseconds }
+            };
+            byte[] b = Encoding.UTF8.GetBytes(Json.Serialize(message));
             try { return ws.SendAsync(new ArraySegment<byte>(b), WebSocketMessageType.Text, true, CancellationToken.None).Wait(5000); }
             catch { return false; }
         }
@@ -553,9 +566,7 @@ static partial class Station
             case "next": p["command"] = "next"; break;
             case "prev": p["command"] = "prev"; break;
             case "seek":
-                if (v < 0) return false;
-                p["command"] = "rewind"; p["position"] = v;
-                break;
+                return v >= 0 && Send(SeekPayload(v));
             case "volume":
                 if (v < 0 || v > 1) return false;
                 p["command"] = "setVolume"; p["volume"] = Math.Round(v, 2);

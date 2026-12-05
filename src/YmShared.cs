@@ -51,9 +51,7 @@ static partial class Station
         try
         {
             if (type == "playlist") id = Uid() + ":" + id;
-            Dictionary<string, object> p = new Dictionary<string, object>();
-            p["command"] = "playMusic"; p["type"] = type; p["id"] = id;
-            if (!Send(p)) return "Колонка не ответила";
+            if (!Send(MusicPayload(type, id))) return "Колонка не ответила";
             Report("плеер → колонка: " + type + " " + id);
             return null;
         }
