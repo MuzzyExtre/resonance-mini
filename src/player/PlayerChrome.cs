@@ -148,7 +148,7 @@ sealed partial class PlayerWindow
         searchBox.Children.Add(glass);
         searchBox.Children.Add(searchHint);
         searchBox.Children.Add(searchClear);
-        Ui.Tip(searchBox, "Своя музыка, ваши плейлисты и вся Яндекс Музыка (Ctrl + F)");
+        Ui.Tip(searchBox, "Поиск музыки (Ctrl + F)");
         WindowChrome.SetIsHitTestVisibleInChrome(searchBox, true);
         Grid.SetColumn(searchBox, 1);
         row.Children.Add(searchBox);
@@ -213,6 +213,7 @@ sealed partial class PlayerWindow
     void RunSearch()
     {
         string q = search.Text.Trim();
+        if (view == "ytm") { SearchYouTube(q); return; }
         if (q.Length == 0) { if (view == "search") Go(beforeSearch); return; }
         query = q;
         if (view != "search") beforeSearch = view;
@@ -226,6 +227,7 @@ sealed partial class PlayerWindow
         search.Text = "";
         quietSearch = false;
         if (view == "search") Go(beforeSearch);
+        else if (view == "ytm") SelectYouTube(false, null, "");
     }
 
     // своё — сразу; Яндекс Музыка — когда ответит

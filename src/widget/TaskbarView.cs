@@ -18,11 +18,16 @@ using Microsoft.Win32;
 
 sealed partial class MiniWindow
 {
-    const double BarW = 328;
+    internal const double DefaultBarWidth = 328;
+    const double MinBarWidth = 240, MaxBarWidth = 640, BarTrayGap = 4;
 
     bool taskbar, barDocked;
     double barOffset;              // на сколько правый край полосы отодвинут влево от значков у часов
     double barH = 48;
+    double barWidth = DefaultBarWidth, barLayoutWidth = DefaultBarWidth;
+    TaskPanel resizePanel;
+    Area resizeBarRect;
+    double resizeBarX;
     Point floating;                // где стояло окно в обычном виде — туда и вернётся
     Grid bar;
     Border barHover;
@@ -48,6 +53,18 @@ sealed partial class MiniWindow
     public bool Taskbar { get { return taskbar || suspended; } }
     public string Outside { get { return outside; } set { outside = value == "mini" || value == "overlay" ? value : "classic"; } }
     public double BarOffset { get { return barOffset; } set { barOffset = Math.Max(0, value); } }
+    public double BarWidth
+    {
+        get { return barWidth; }
+        set { barWidth = double.IsNaN(value) || double.IsInfinity(value) ? DefaultBarWidth : Clamp(value, MinBarWidth, MaxBarWidth); }
+    }
+
+    void SetBarWidth(double width, bool save)
+    {
+        BarWidth = Math.Round(width);
+        PlaceBar(true);
+        if (save) Saved();
+    }
 
     public void SetTaskbar(bool on, bool save)
     {
@@ -66,6 +83,7 @@ sealed partial class MiniWindow
             mini = false;
             floating = new Point(Left, Top);
             taskbar = true; barDocked = false;
+            barLayoutWidth = barWidth;
             Topmost = true;        // под панелью задач полосы не видно
             if (TopmostChanged != null && save) TopmostChanged(true);
             ShowState(last);
@@ -229,13 +247,13 @@ sealed partial class MiniWindow
             return false;
         }
         zoom.ScaleX = zoom.ScaleY = 1;   // размер задаёт высота панели задач
-        card.Width = BarW; card.Height = barH;
+        card.Width = barLayoutWidth; card.Height = barH;
         card.Clip = null;
         player.Visibility = moreLogin.Visibility = Visibility.Collapsed;
         glowLayer.Visibility = Visibility.Collapsed;
         tint.Visibility = frame.Visibility = Visibility.Collapsed;
         bar.Visibility = Visibility.Visible;
-        toastText.MaxWidth = BarW - 60;
+        toastText.MaxWidth = Math.Max(0, barLayoutWidth - 60);
         toast.Padding = new Thickness(11, 3, 13, 4);
         if (under != null) under.Clear = true;   // фон — сама панель задач
 
@@ -411,21 +429,57 @@ sealed partial class MiniWindow
     }
 
     /* следим за панелью задач: сменили разрешение, тему, значков у часов стало больше, кто-то на весь экран */
-    void PlaceBar()
+    void PlaceBar(bool resizing = false)
     {
-        if (!taskbar || !barDocked || hwnd == IntPtr.Zero || Mouse.LeftButton == MouseButtonState.Pressed) return;
-        TaskPanel p = Chosen(Panels());
+        if (!taskbar || !barDocked || hwnd == IntPtr.Zero || (!resizing && Mouse.LeftButton == MouseButtonState.Pressed)) return;
+        TaskPanel p = resizePanel ?? Chosen(Panels());
         if (p == null) return;
         barLight = LightTaskbar();
         double s = p.Scale, h = Math.Max(32, Math.Min(64, (p.Rect.Bottom - p.Rect.Top) / s));
-        if (Math.Abs(h - barH) > 0.5) { barH = h; ShowState(last); }
+        double layoutWidth = BarWidthOn(p);
+        if (Math.Abs(h - barH) > 0.5 || layoutWidth != barLayoutWidth)
+        {
+            barH = h;
+            barLayoutWidth = layoutWidth;
+            ShowState(last);
+        }
         bool linking = login.Visibility == Visibility.Visible;
-        int width = (int)Math.Round((linking ? CardW * scale : BarW) * s);
-        int x = (int)Math.Round(Clamp(p.Anchor - width - (4 + barOffset) * s, p.Rect.Left, Math.Max(p.Rect.Left, p.Anchor - width)));
+        int width = (int)Math.Round((linking ? CardW * scale : barLayoutWidth) * s);
+        int x = (int)Math.Round(Math.Max(p.Rect.Left, p.Anchor - width - (BarTrayGap + barOffset) * s));
         int y = linking ? p.Rect.Top - (int)Math.Round((ActualHeight + 4) * s) : p.Rect.Top + (int)Math.Round((p.Rect.Bottom - p.Rect.Top - barH * s) / 2);
         Area now;
         if (GetWindowRect(hwnd, out now) && (now.Left != x || now.Top != y))
             SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);   // только переместить
+    }
+
+    double BarWidthOn(TaskPanel panel)
+    {
+        return Math.Min(barWidth, Math.Max(1, (panel.Anchor - panel.Rect.Left) / panel.Scale - BarTrayGap));
+    }
+
+    bool BeginBarResize(MouseEventArgs e)
+    {
+        TaskPanel panel = Chosen(Panels());
+        if (panel == null || !GetWindowRect(hwnd, out resizeBarRect)) return false;
+        resizePanel = panel;
+        resizeBarX = PointToScreen(e.GetPosition(this)).X;
+        return true;
+    }
+
+    void ResizeBar(double x, int edge)
+    {
+        TaskPanel panel = resizePanel;
+        double scale = panel.Scale;
+        double right = panel.Anchor - BarTrayGap * scale;
+        bool moveLeft = edge == 1;
+        double delta = (x - resizeBarX) / scale;
+        double initialWidth = (resizeBarRect.Right - resizeBarRect.Left) / scale;
+        double available = (moveLeft ? resizeBarRect.Right - panel.Rect.Left : right - resizeBarRect.Left) / scale;
+        double width = Clamp(initialWidth + (moveLeft ? -delta : delta), MinBarWidth, Math.Max(MinBarWidth, Math.Min(MaxBarWidth, available)));
+        BarWidth = width;
+        double fixedRight = moveLeft ? resizeBarRect.Right : resizeBarRect.Left + BarWidthOn(panel) * scale;
+        BarOffset = (right - fixedRight) / scale;
+        PlaceBar(true);
     }
 
     // перетаскивание: вдоль панели или на панель другого экрана; место запоминается
@@ -448,9 +502,9 @@ sealed partial class MiniWindow
         foreach (TaskPanel p in panels) if (p.Monitor.Holds(cx, cy)) target = p;
         if (target == null) { Toast("Там нет панели задач", false); return; }
         barScreen = target.Primary ? "" : target.Id;
-        int width = (int)Math.Round(BarW * target.Scale);
+        int width = (int)Math.Round(BarWidthOn(target) * target.Scale);
         /* ширина окна на экране с другим масштабом уже другая — считаем от левого края */
-        barOffset = Math.Max(0, (target.Anchor - width - window.Left) / target.Scale - 4);
+        barOffset = Math.Max(0, (target.Anchor - width - window.Left) / target.Scale - BarTrayGap);
     }
 
     // выбор экрана из меню — полоса встаёт у часов

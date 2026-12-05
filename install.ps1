@@ -27,8 +27,45 @@ $opts = @('/nologo', '/target:winexe', '/optimize+', '/codepage:65001',
           '/r:System.Numerics.dll', "/r:$fw\System.Numerics.Vectors.dll", "/r:$fw\System.Runtime.WindowsRuntime.dll", "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll", "/r:$facade",
           "/r:$env:WINDIR\System32\WinMetadata\Windows.UI.winmd", "/r:$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd",
           "/r:$env:WINDIR\System32\WinMetadata\Windows.Media.winmd", "/r:$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd")
+# Сборка включает только загрузчик и WPF SDK. Сам WebView2 Runtime обновляется Windows отдельно.
+$webViewVersion = '1.0.4370.26'
+$webViewSha = '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4'
+$webViewSdk = Join-Path ([IO.Path]::GetTempPath()) "ResonanceMini.WebView2.$webViewVersion"
+New-Item -ItemType Directory -Force $webViewSdk | Out-Null
+$webViewPackage = Join-Path $webViewSdk 'webview2.nupkg'
+if (-not (Test-Path -LiteralPath $webViewPackage) -or (Get-FileHash -LiteralPath $webViewPackage).Hash -cne $webViewSha) {
+    $packageUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webViewVersion/microsoft.web.webview2.$webViewVersion.nupkg"
+    $download = Join-Path $webViewSdk ([Guid]::NewGuid().ToString('N') + '.nupkg')
+    Invoke-WebRequest -UseBasicParsing -Uri $packageUrl -OutFile $download
+    if ((Get-FileHash -LiteralPath $download).Hash -cne $webViewSha) { throw 'Неверная контрольная сумма пакета WebView2' }
+    Move-Item -LiteralPath $download -Destination $webViewPackage -Force
+}
+$webViewFiles = [ordered]@{
+    'lib/net462/Microsoft.Web.WebView2.Core.dll' = 'Microsoft.Web.WebView2.Core.dll'
+    'lib/net462/Microsoft.Web.WebView2.Wpf.dll' = 'Microsoft.Web.WebView2.Wpf.dll'
+    'runtimes/win-x86/native/WebView2Loader.dll' = 'WebView2Loader.x86.dll'
+    'runtimes/win-x64/native/WebView2Loader.dll' = 'WebView2Loader.x64.dll'
+    'runtimes/win-arm64/native/WebView2Loader.dll' = 'WebView2Loader.arm64.dll'
+    'LICENSE.txt' = 'WebView2.LICENSE.txt'
+    'NOTICE.txt' = 'WebView2.NOTICE.txt'
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$packageZip = [IO.Compression.ZipFile]::OpenRead($webViewPackage)
+try {
+    foreach ($entry in $webViewFiles.Keys) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($packageZip.GetEntry($entry), (Join-Path $webViewSdk $webViewFiles[$entry]), $true)
+    }
+} finally { $packageZip.Dispose() }
+
 foreach ($program in @(@('widget', $exe, 'app.ico'), @('player', $player, 'player.ico'))) {
-    & $csc @opts "/win32icon:$(Join-Path $root $program[2])" "/out:$($program[1])" (Get-Sources $program[0])
+    $extra = @()
+    if ($program[0] -eq 'player') {
+        $extra = @('/r:System.Net.Http.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/r:$fw\Microsoft.VisualBasic.dll",
+                   "/r:$webViewSdk\Microsoft.Web.WebView2.Core.dll", "/r:$webViewSdk\Microsoft.Web.WebView2.Wpf.dll",
+                   "/resource:$(Join-Path $root 'src\youtube-player\player.html'),EmbeddedWeb.player.html")
+        $extra += $webViewFiles.Values | ForEach-Object { "/resource:$webViewSdk\$_,EmbeddedWeb.$_" }
+    }
+    & $csc @opts @extra "/win32icon:$(Join-Path $root $program[2])" "/out:$($program[1])" (Get-Sources $program[0])
     if ($LASTEXITCODE -ne 0) { Write-Host 'Ошибка сборки / Build failed'; exit 1 }
 }
 

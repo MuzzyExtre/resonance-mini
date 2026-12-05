@@ -24,7 +24,15 @@ static class PlayerApp
     [STAThread]
     static int Main(string[] args)
     {
-        if (YouTubeBridge.IsHost(args)) return YouTubeBridge.RunHost(args[0]);
+        // Ранее установленное расширение может ещё попытаться запустить свой хост.
+        if (args.Length > 0 && args[0].StartsWith("chrome-extension://", StringComparison.Ordinal)) return 1;
+        EmbeddedWebRuntime.Register();
+        return Run(args);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int Run(string[] args)
+    {
         Updater.Asset = "ResonancePlayer.exe";
         if (args.Length >= 3 && args[0] == "--shot") return Shot(args);
         bool updated = args.Length >= 2 && args[0] == "--updated";
@@ -52,10 +60,9 @@ static class PlayerApp
             Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Library.Load();
             Engine.Init(app.Dispatcher);
-            Sources.YouTubeSnap = YouTubeSession.Snap;
-            Sources.YouTubeCommand = YouTubeSession.Command;
-            YouTubeBridge.Start();
             PlayerWindow w = new PlayerWindow();
+            Sources.YouTubeSnap = w.YouTubeSnapshot;
+            Sources.YouTubeCommand = w.YouTubeCommand;
             w.Resume();   // где остановились в прошлый раз — на паузе
             if (updated) Engine.TakeHandoff();   // после обновления — ровно то, что играло, и играет дальше
 

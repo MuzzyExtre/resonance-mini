@@ -382,19 +382,24 @@ sealed partial class MiniWindow : Window
         /* размер — за края и углы, пропорции сохраняются */
         card.PreviewMouseMove += (s, e) =>
         {
-            if (dragEdge != 0) Resize(e);
-            else card.Cursor = taskbar || (Folding && !open) ? null : EdgeCursor(EdgeAt(e.GetPosition(card)));
+            if (resizePanel != null) ResizeBar(PointToScreen(e.GetPosition(this)).X, dragEdge);
+            else if (dragEdge != 0) Resize(e);
+            else card.Cursor = Folding && !open ? null : EdgeCursor(EdgeAt(e.GetPosition(card)));
         };
         card.MouseLeave += (s, e) => { if (dragEdge == 0) card.Cursor = null; };
         card.PreviewMouseLeftButtonDown += (s, e) =>
         {
-            int edge = taskbar || (Folding && !open) ? 0 : EdgeAt(e.GetPosition(card));
-            if (edge == 0) return;
+            int edge = Folding && !open ? 0 : EdgeAt(e.GetPosition(card));
+            if (edge == 0 || (taskbar && !BeginBarResize(e))) return;
             e.Handled = true;
-            dragEdge = edge; dragScale = scale;
-            dragFrom = ScreenPoint(e);
-            dragRect = new Rect(Left, Top, ActualWidth, ActualHeight);
-            card.CaptureMouse();
+            dragEdge = edge;
+            if (!taskbar)
+            {
+                dragScale = scale;
+                dragFrom = ScreenPoint(e);
+                dragRect = new Rect(Left, Top, ActualWidth, ActualHeight);
+            }
+            if (!card.CaptureMouse()) { dragEdge = 0; resizePanel = null; }
         };
         card.PreviewMouseLeftButtonUp += (s, e) =>
         {
@@ -406,6 +411,7 @@ sealed partial class MiniWindow : Window
         {
             if (dragEdge == 0) return;
             dragEdge = 0;
+            resizePanel = null;
             Saved();
         };
         /* код устарел — клик по панели входа просит новый (раньше, чем окно начнёт перетаскиваться) */
@@ -1250,6 +1256,7 @@ sealed partial class MiniWindow : Window
         if (p.X < 0 || p.Y < 0 || p.X > w || p.Y > h) return 0;
         int e = 0;
         if (p.X < Grip) e |= 1; else if (p.X > w - Grip) e |= 2;
+        if (taskbar) return barDocked && bar.Visibility == Visibility.Visible ? e : 0;
         if (p.Y < Grip) e |= 4; else if (p.Y > h - Grip) e |= 8;
         /* у угла хватаемся сразу за оба края, даже если мышь чуть дальше от одного из них */
         if ((e & 3) != 0 && (p.Y < c || p.Y > h - c)) e |= p.Y < c ? 4 : 8;
@@ -1410,7 +1417,7 @@ sealed partial class MiniWindow : Window
             items.Children.Add(MenuItem("Лайк и дизлайк: при наведении на кнопки", rates == "hover", () => SetRates("hover")));
             items.Children.Add(MenuItem("Лайк и дизлайк: скрыть совсем", rates == "hide", () => SetRates("hide")));
             items.Children.Add(Rule());
-            if (taskbar) items.Children.Add(Note("На панели задач фон — сама панель"));
+            if (taskbar) items.Children.Add(BarWidthRow());
             else
             {
                 items.Children.Add(MenuItem("Фон: матовое стекло", !clear, () => SetClear(false, true)));
@@ -1593,6 +1600,28 @@ sealed partial class MiniWindow : Window
     }
 
     string GlowText() { return glow > 0 ? Ui.Percent(glow / MaxGlow) : "выкл"; }
+
+    UIElement BarWidthRow()
+    {
+        StackPanel p = new StackPanel { Margin = new Thickness(26, 6, 12, 6) };
+        DockPanel head = new DockPanel();
+        TextBlock val = Ui.Label(Math.Round(barWidth).ToString(), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        DockPanel.SetDock(val, System.Windows.Controls.Dock.Right);
+        head.Children.Add(val);
+        head.Children.Add(Ui.Label("Ширина полосы", 13, Ui.White, FontWeights.Normal, Ui.Text));
+        SeekBar slider = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        slider.Set((barWidth - MinBarWidth) / (MaxBarWidth - MinBarWidth));
+        Action<double, bool> change = (f, save) =>
+        {
+            SetBarWidth(MinBarWidth + (MaxBarWidth - MinBarWidth) * f, save);
+            val.Text = Math.Round(barWidth).ToString();
+        };
+        slider.Moved += () => change(slider.Frac, false);
+        slider.Seek += f => change(f, true);
+        p.Children.Add(head);
+        p.Children.Add(slider);
+        return p;
+    }
 
     // «Скругление углов» — от прямых до 28; 20 — как в первой версии
     UIElement RadiusRow()

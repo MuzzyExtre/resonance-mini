@@ -23,6 +23,7 @@ sealed class Settings
     public double X = double.NaN, Y = double.NaN;
     public bool Top = true, Mini, Overlay, Clear, Taskbar, AutoUpdate = true;
     public double BarOffset;                      // сдвиг полосы на панели задач
+    public double BarWidth = MiniWindow.DefaultBarWidth;
     public string Outside = "classic";            // вид вне панели задач — в него виджет уходит на полный экран
     public string BarScreen = "";                 // на панели какого экрана; "" — основного
     public string Rates = "show";                 // лайк и дизлайк: show | hover | hide
@@ -48,6 +49,7 @@ sealed class Settings
                 if (d.ContainsKey("top")) s.Top = (bool)d["top"];
                 if (d.ContainsKey("taskbar")) s.Taskbar = d["taskbar"] is bool && (bool)d["taskbar"];
                 if (d.ContainsKey("barOffset")) s.BarOffset = Convert.ToDouble(d["barOffset"], CultureInfo.InvariantCulture);
+                if (d.ContainsKey("barWidth")) s.BarWidth = Convert.ToDouble(d["barWidth"], CultureInfo.InvariantCulture);
                 if (d.ContainsKey("barScreen")) s.BarScreen = d["barScreen"] as string ?? "";
                 if (d.ContainsKey("outside")) s.Outside = d["outside"] as string ?? "classic";
                 if (d.ContainsKey("clear")) s.Clear = d["clear"] is bool && (bool)d["clear"];
@@ -76,6 +78,7 @@ sealed class Settings
         d["clear"] = Clear;
         d["taskbar"] = Taskbar;
         d["barOffset"] = Math.Round(BarOffset);
+        d["barWidth"] = Math.Round(BarWidth);
         d["outside"] = Outside;
         d["barScreen"] = BarScreen;
         d["autoUpdate"] = AutoUpdate;
@@ -127,12 +130,13 @@ static class App
             Station.Init();
             Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Settings set = Settings.Load();
-            MiniWindow w = new MiniWindow { Topmost = set.Top };
+            MiniWindow w = new MiniWindow { Topmost = set.Top, ShowActivated = Array.IndexOf(args, "--no-activate") < 0 };
             w.SetLook(set.Scale, set.Fade, set.Glow, set.Radius);
             w.SetMini(set.Mini, false);
             w.SetClear(set.Clear, false);
             if (set.Overlay) w.SetOverlay(true, false);
             w.BarOffset = set.BarOffset;
+            w.BarWidth = set.BarWidth;
             w.BarScreen = set.BarScreen;
             w.Outside = set.Outside;
             w.Rates = set.Rates;
@@ -151,7 +155,7 @@ static class App
             Sources.Choice = set.Source;
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
-            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Rates = w.Rates; set.Save(); };
+            w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Rates = w.Rates; set.BarWidth = w.BarWidth; set.BarOffset = w.BarOffset; set.Save(); };
             /* место пишется на диск сразу после перемещения (через секунду покоя), а не только при выходе:
                так оно не теряется ни при обновлении, ни при выключении компьютера */
             System.Windows.Threading.DispatcherTimer keep = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };

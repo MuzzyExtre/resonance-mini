@@ -353,6 +353,8 @@ sealed partial class PlayerWindow : Window
             /* размытие делает Windows, как у виджета; нет его — плотный тёмный фон */
             if (!Frost(this)) tint.Fill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
         };
+        StateChanged += (s, e) => UpdateYouTubeVisibility();
+        IsVisibleChanged += (s, e) => UpdateYouTubeVisibility();
         Closing += (s, e) => { e.Cancel = true; Remember(); if (CloseRequested != null) CloseRequested(); else Hide(); };
         SizeChanged += (s, e) =>
         {
@@ -387,13 +389,22 @@ sealed partial class PlayerWindow : Window
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         body.ColumnDefinitions.Add(paneGap);
         body.ColumnDefinitions.Add(paneCol);
-        body.Children.Add(SidePanel());
+        body.RowDefinitions.Add(new RowDefinition { Height = Star(1) });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        UIElement sidebar = SidePanel();
+        Grid.SetRowSpan(sidebar, 2);
+        body.Children.Add(sidebar);
         UIElement middle = MainPanel();
         Grid.SetColumn(middle, 2);
         body.Children.Add(middle);
         pane = Pane();
         Grid.SetColumn(pane, 4);
         body.Children.Add(pane);
+        UIElement dock = YouTubeDock();
+        Grid.SetRow(dock, 1);
+        Grid.SetColumn(dock, 2);
+        Grid.SetColumnSpan(dock, 3);
+        body.Children.Add(dock);
         root.Children.Add(body);
         UIElement bottom = Bar();
         Grid.SetRow(bottom, 2);
@@ -814,6 +825,7 @@ sealed partial class PlayerWindow : Window
         Soften(page, page);
         Smooth.Scroll(page, () => page);
         page.ScrollChanged += (s, e) => { if (page.Visibility == Visibility.Visible) OnScroll(e.VerticalOffset); };
+        page.LayoutUpdated += (s, e) => LoadYouTubeCovers();
         main.Children.Add(page);
 
         BuildHead();
@@ -1428,7 +1440,9 @@ sealed partial class PlayerWindow : Window
         ticket++;
         if (key != "login" && key != "search") Library.Section = key;
         listLoading = listFailed = false;
-        if (key != "search" && search.Text.Length > 0) { searchWait.Stop(); quietSearch = true; search.Text = ""; quietSearch = false; }
+        searchHint.Text = key == "ytm" ? "Найти в YouTube Music" : "Что хотите послушать?";
+        if (key == "ytm") SyncYouTubeSearchText();
+        else if (key != "search" && search.Text.Length > 0) { searchWait.Stop(); quietSearch = true; search.Text = ""; quietSearch = false; }
         LoadView();
         BuildSide();
         ScrollTop();
@@ -1489,7 +1503,6 @@ sealed partial class PlayerWindow : Window
         }
         else if (view == "ytm")
         {
-            Head("Медиатека", YouTubeMusic.Name, Ui.Play, YouTubeRed, YouTubeDark);
             Custom(YouTubePage());
         }
         else if (view == "login" && !Station.LoggedIn)
@@ -1511,10 +1524,11 @@ sealed partial class PlayerWindow : Window
         kindText.Text = kind;
         heading.Text = title;
         topTitle.Text = title;
+        bool compact = view == "search" || (view == "ytm" && youtubeCatalog != null);
+        headArt.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         Squeeze();
         info.Text = "";
         headGlyph.Text = glyph;
-        headArt.Visibility = view == "search" ? Visibility.Collapsed : Visibility.Visible;
         headArt.Background = new SolidColorBrush(from);
         headGlow.Color = from;
         HeadTint(Ui.Deep(from, 0.62));
@@ -1622,7 +1636,9 @@ sealed partial class PlayerWindow : Window
         else if (view == "search")
         {
             string q = query;
-            actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => BrowseYouTube(YouTubeMusic.Search(q), "Поиск · " + q)));
+            actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => SearchYouTube(q)));
+            if ((youtubeLibrary ?? (youtubeLibrary = YouTubeLibrary.Load())).Tracks.Count > 0)
+                actions.Children.Add(Pill("Поиск по импорту YouTube", SearchGlyph, false, () => SelectYouTube(false, null, q)));
         }
         else if (view.StartsWith("ym:"))
         {
@@ -1944,7 +1960,7 @@ sealed partial class PlayerWindow : Window
                 if (error == null)
                 {
                     if (onSuccess != null) onSuccess();
-                    if (speaker) Sources.FollowStation();
+                    if (speaker) { PauseYouTube(); Sources.FollowStation(); }
                 }
                 Toast(error ?? done, error == null);
             }));
@@ -2172,10 +2188,10 @@ sealed partial class PlayerWindow : Window
     UIElement Check(string text, bool on, Action act) { return MenuRow(on ? CheckGlyph : "", text, "", act, true); }
     UIElement Nav(string text, string value, Action act) { return MenuRow("", text, value + "  ›", act, false); }
 
-    UIElement MenuRow(string glyph, string text, string value, Action act, bool closes)
+    UIElement MenuRow(string glyph, string text, string value, Action act, bool closes, FrameworkElement picture = null)
     {
         Grid g = new Grid();
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = picture == null ? new GridLength(30) : GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         TextBlock icon = Ui.Label(glyph, 12, Ui.White, FontWeights.Normal, Ui.Icons);
@@ -2189,7 +2205,7 @@ sealed partial class PlayerWindow : Window
         v.Margin = new Thickness(0, 0, 12, 0);
         v.MaxWidth = 160;
         Grid.SetColumn(v, 2);
-        g.Children.Add(icon);
+        g.Children.Add(picture ?? icon);
         g.Children.Add(t);
         g.Children.Add(v);
         SolidColorBrush bg = Ui.Brush(0, 255, 255, 255);
@@ -2235,7 +2251,7 @@ sealed partial class PlayerWindow : Window
         items.Children.Add(Check("Авто — то, что сейчас играет", choice == Sources.Auto, () => Choose(Sources.Auto)));
         items.Children.Add(Check("Этот плеер — своя музыка", choice == Sources.Own, () => Choose(Sources.Own)));
         if (linked) items.Children.Add(Check(Speaker(st.Name), choice == Sources.StationOnly, () => Choose(Sources.StationOnly)));
-        if (youtubeConnected || choice == YouTubeMusic.Source)
+        if (YouTubeSnapshot() != null || choice == YouTubeMusic.Source)
             items.Children.Add(Check(YouTubeMusic.Name, choice == YouTubeMusic.Source, () => Choose(YouTubeMusic.Source)));
         List<string> apps = Players.Apps();
         foreach (string app in apps)
@@ -2764,9 +2780,9 @@ sealed partial class PlayerWindow : Window
 
     public void Refresh()
     {
-        RefreshYouTube();
         Snapshot s = snapper();
         Snapshot st = Station.Snap();
+        ShowYouTubeDock();
         bool connected = st.Phase == "connected";
         if (stationConnected != connected)
         {
@@ -2994,6 +3010,7 @@ sealed partial class PlayerWindow : Window
 
     void OnEngine()
     {
+        if (Engine.Playing) PauseYouTube();
         if (view == "queue") { songs = QueueSongs(); KeepPlace(Rows); FillActions(); }
         BuildSide();
         Mark();

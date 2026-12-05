@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>YouTube в Resonance</title>
+<style>
+html,body,#player,iframe { width:100%;height:100%;margin:0;border:0;padding:0;background:#111; }
+body { overflow:hidden; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+let player;
+let current = "";
+let visible = false;
+const send = data => window.chrome.webview.postMessage(data);
+const isVisible = () => visible && !document.hidden;
+
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player("player", {
+    playerVars: { origin: location.origin, playsinline: 1 },
+    events: {
+      onReady: () => send({ type: "ready" }),
+      onStateChange: () => { if (!isVisible() && player.getPlayerState() === 1) player.pauseVideo(); report(); },
+      onError: event => send({ type: "error", code: event.data }),
+      onAutoplayBlocked: () => send({ type: "autoplayBlocked" })
+    }
+  });
+}
+
+function report() {
+  if (!player?.getPlayerState || !current) return;
+  const state = player.getPlayerState();
+  const data = player.getVideoData?.() || {};
+  const playlist = player.getPlaylist() || [];
+  const index = player.getPlaylistIndex();
+  send({
+    type: "state", key: current, id: data.video_id || "", title: data.title || "",
+    artist: data.author || "", playing: state === 1, ended: state === 0, duration: player.getDuration(),
+    position: player.getCurrentTime(), volume: player.isMuted() ? 0 : player.getVolume() / 100,
+    next: index >= 0 && index < playlist.length - 1, prev: index > 0
+  });
+}
+
+function setVisibility(value) {
+  visible = value;
+  if (!isVisible()) player?.pauseVideo?.();
+}
+
+window.chrome.webview.addEventListener("message", event => {
+  const request = event.data;
+  if (request.action === "visibility") { setVisibility(request.visible); return; }
+  if (!player?.getPlayerState) return;
+
+  if (request.action === "load") {
+    current = request.key;
+    if (request.list) {
+      const options = { listType: "playlist", list: request.list };
+      if (isVisible()) player.loadPlaylist(options); else player.cuePlaylist(options);
+    } else if (request.id) {
+      if (isVisible()) player.loadVideoById(request.id); else player.cueVideoById(request.id);
+    }
+    return;
+  }
+
+  if (request.action === "pause") player.pauseVideo();
+  else if (request.action === "volume") { player.setVolume(request.value * 100); player.unMute(); }
+  else if (request.action === "seek") player.seekTo(request.value, true);
+  else if (isVisible()) {
+    if (request.action === "play") player.playVideo();
+    else if (request.action === "playpause") {
+      if (player.getPlayerState() === 1) player.pauseVideo(); else player.playVideo();
+    }
+    else if (request.action === "next") player.nextVideo();
+    else if (request.action === "prev") player.previousVideo();
+  }
+  report();
+});
+
+document.addEventListener("visibilitychange", () => { if (document.hidden) player?.pauseVideo?.(); });
+setInterval(report, 500);
+</script>
+<script src="https://www.youtube.com/iframe_api" async></script>
+</body>
+</html>
