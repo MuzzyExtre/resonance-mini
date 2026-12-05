@@ -52,7 +52,7 @@ sealed partial class PlayerWindow
         if (kind == "wave")
         {
             Engine.PlayWave(arg);
-            Toast(arg == "user:onyourwave" ? "Включаю «Мою волну»" : "Включаю волну", true);
+            Toast(arg == Quick.PersonalWave ? "Включаю «Мою волну»" : "Включаю волну", true);
             return;
         }
         Task.Run(() =>

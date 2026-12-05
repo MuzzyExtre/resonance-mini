@@ -410,19 +410,21 @@ sealed partial class MiniWindow : Window
         };
         /* код устарел — клик по панели входа просит новый (раньше, чем окно начнёт перетаскиваться) */
         login.MouseLeftButtonDown += (s, e) => { if (last.Note == "expired" && last.Link.Length == 0) { e.Handled = true; AskLogin(true); } };
-        /* ссылку на Яндекс Музыку можно перетащить прямо на виджет — она заиграет на Станции */
+        /* ссылки Яндекс Музыки и YouTube Music можно перетащить прямо на виджет */
         card.AllowDrop = true;
         card.DragOver += (s, e) =>
         {
             e.Handled = true;
-            e.Effects = MusicLink.Parse(DroppedText(e.Data)) != null ? e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link) : DragDropEffects.None;
+            string dropped = DroppedText(e.Data);
+            e.Effects = MusicLink.Parse(dropped) != null || YouTubeMusic.Link(dropped) != null
+                ? e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link) : DragDropEffects.None;
         };
         card.Drop += (s, e) =>
         {
             e.Handled = true;
             string dropped = DroppedText(e.Data);
             /* сначала отпускаем браузер, из которого тащили */
-            Dispatcher.BeginInvoke(new Action(() => { Activate(); PlayFrom(dropped); }), DispatcherPriority.Background);
+            Dispatcher.BeginInvoke(new Action(() => { Activate(); PlayFrom(dropped, PlayLinkSomewhere); }), DispatcherPriority.Background);
         };
         KeyDown += (s, e) =>
         {
@@ -1057,29 +1059,33 @@ sealed partial class MiniWindow : Window
         catch { return ""; }
     }
 
-    void PlayClipboard()
-    {
-        MusicLink link = ClipboardLink();
-        if (link != null) PlayLinkSomewhere(link);
-    }
+    void PlayClipboard() { PlayClipboard(PlayLinkSomewhere); }
 
-    // ссылка на Яндекс Музыку из буфера обмена; нет — подсказка и null
-    MusicLink ClipboardLink()
+    void PlayClipboard(Action<MusicLink> playYandex)
     {
         string text;
         try { text = Clipboard.GetText(); }
-        catch { Toast("Буфер обмена занят — попробуйте ещё раз", false); return null; }
-        MusicLink link = MusicLink.Parse(text);
-        if (link == null) Toast("Нужна ссылка на Яндекс Музыку", false);
-        return link;
+        catch { Toast("Буфер обмена занят — попробуйте ещё раз", false); return; }
+        PlayFrom(text, playYandex);
     }
 
-    // перетащили ссылку: в плеер или на колонку — туда же, где включали в прошлый раз
-    void PlayFrom(string text)
+    void PlayFrom(string text, Action<MusicLink> playYandex)
     {
+        Uri youtube = YouTubeMusic.Link(text);
+        if (youtube != null)
+        {
+            if (menu != null) menu.IsOpen = false;
+            OpenYouTube(youtube);
+            return;
+        }
         MusicLink link = MusicLink.Parse(text);
-        if (link == null) { Toast("Нужна ссылка на Яндекс Музыку", false); return; }
-        PlayLinkSomewhere(link);
+        if (link == null) { Toast("Нужна ссылка на Яндекс Музыку или YouTube Music", false); return; }
+        playYandex(link);
+    }
+
+    void OpenYouTube(Uri url)
+    {
+        if (!YouTubeMusic.Open(url)) Toast("Не удалось открыть YouTube Music", false);
     }
 
     // ---------- размер и прозрачность ----------
@@ -1432,6 +1438,7 @@ sealed partial class MiniWindow : Window
             if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
             string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
             items.Children.Add(MenuItem("Открыть плеер", null, () => { if (OpenPlayer != null) OpenPlayer(); }));
+            items.Children.Add(MenuItem("Открыть YouTube Music", null, () => OpenYouTube(YouTubeMusic.Home)));
             AddQuick(items, box, station);
             items.Children.Add(NavItem("Вид", view, () => Fill(box, "view")));
             items.Children.Add(NavItem("Оформление", "", () => Fill(box, "look")));
@@ -1439,8 +1446,9 @@ sealed partial class MiniWindow : Window
             items.Children.Add(NavItem("Настройки", "", () => Fill(box, "settings")));
             items.Children.Add(Rule());
             bool speaker = station.Phase == "connected", player = HasPlayer && linked;
-            if (speaker && player) items.Children.Add(NavItem("Включить по ссылке (Ctrl+V)", "", () => { MusicLink l = ClipboardLink(); if (l != null) { pendingLink = l; Fill(box, "link"); } }));
-            else if (speaker || player) items.Children.Add(MenuItem((speaker ? "Включить на Станции" : "Включить в плеере") + " по ссылке (Ctrl+V)", null, PlayClipboard));
+            if (speaker && player)
+                items.Children.Add(NavItem("Открыть по ссылке (Ctrl+V)", "", () => PlayClipboard(link => { pendingLink = link; Fill(box, "link"); })));
+            else items.Children.Add(MenuItem("Открыть по ссылке (Ctrl+V)", null, PlayClipboard));
             if (!linked && !Sources.Connecting) items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
             if (IsVisible) items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
             else items.Children.Add(MenuItem("Показать виджет", null, () => { Show(); Activate(); }));

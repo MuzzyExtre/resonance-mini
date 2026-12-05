@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 static class Quick
 {
     public const string Wave = "wave", Liked = "liked";
+    public const string PersonalWave = "user:onyourwave";
     const int LikedPlaylist = 3;   // под этим номером у каждого аккаунта Яндекс Музыки лежит «Мне нравится»
 
     public static string Name(string what) { return what == Wave ? "Моя волна" : "Мне нравится"; }

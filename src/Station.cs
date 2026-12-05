@@ -588,21 +588,45 @@ static partial class Station
     // «Моя волна» или «Мне нравится» на колонке. null — команда отправлена, иначе — что пошло не так
     public static string PlayQuick(string what)
     {
+        if (what == Quick.Wave) return PlayWave(Quick.PersonalWave, null, null);
         lock (sync) if (phase != "connected") return "Колонка не подключена";
         try
         {
             Dictionary<string, object> p = new Dictionary<string, object>();
-            if (what == Quick.Wave)
-            {
-                /* волну колонка включает как по голосовой просьбе */
-                p["command"] = "sendText"; p["text"] = "Включи мою волну";
-            }
-            else { p["command"] = "playMusic"; p["type"] = "playlist"; p["id"] = Quick.LikedId(Uid()); }
+            p["command"] = "playMusic"; p["type"] = "playlist"; p["id"] = Quick.LikedId(Uid());
             if (!Send(p)) return "Колонка не ответила";
             Report("на колонку: " + Quick.Name(what));
             return null;
         }
         catch (Exception e) { Report("Музыка: " + e.Message); return "Яндекс Музыка не ответила"; }
+    }
+
+    public static bool IsWave(string id) { return Regex.IsMatch(id ?? "", "^[a-z][a-z-]{0,30}:[A-Za-z0-9_.-]{1,60}$"); }
+
+    public static string PlayWave(string id, string title, string artist)
+    {
+        lock (sync) if (phase != "connected") return "Колонка не подключена";
+        if (!IsWave(id)) return "Не удалось определить волну";
+
+        // Станция разбирает запрос как голосовую команду Алисе.
+        string text = "Включи мою волну";
+        if (id != Quick.PersonalWave)
+        {
+            string name = Regex.Replace(title ?? "", @"[\s«»""]+", " ").Trim();
+            if (name.Length == 0) return "У волны нет названия для Станции";
+            if (id.StartsWith("track:", StringComparison.Ordinal))
+            {
+                text += " по треку «" + name + "»";
+                string performer = Regex.Replace(artist ?? "", @"[\s«»""]+", " ").Trim();
+                if (performer.Length > 0) text += " исполнитель «" + performer + "»";
+            }
+            else text += " «" + name + "»";
+        }
+
+        var payload = new Dictionary<string, object> { { "command", "sendText" }, { "text", text } };
+        if (!Send(payload)) return "Колонка не ответила";
+        Report("волна на колонку: " + id);
+        return null;
     }
 
     public static Snapshot Snap()

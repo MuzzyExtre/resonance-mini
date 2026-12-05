@@ -116,7 +116,7 @@ sealed partial class MiniWindow
         if (place != "app") lastPlace = place;
         if (place == "player")
         {
-            string line = what == Quick.Wave ? "wave user:onyourwave" : what == Quick.Liked ? "list 3" : what.StartsWith("pl:") ? "list " + what.Substring(3) : link != null ? "link " + link.Path : null;
+            string line = what == Quick.Wave ? "wave " + Quick.PersonalWave : what == Quick.Liked ? "list 3" : what.StartsWith("pl:") ? "list " + what.Substring(3) : link != null ? "link " + link.Path : null;
             if (line == null) return;
             string name = what == Quick.Wave || what == Quick.Liked ? "«" + Quick.Name(what) + "»" : what == "link" && link != null ? link.What : "плейлист";
             Toast("Включаю в плеере…", true);

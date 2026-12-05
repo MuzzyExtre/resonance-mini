@@ -609,6 +609,9 @@ sealed partial class PlayerWindow : Window
         int saved = Downloads.Songs().Count;
         if (saved > 0 || Library.YmHere) LibRow("saved", Tile(DownloadGlyph, Color.FromRgb(0x1F, 0xA3, 0xC4), Color.FromRgb(0x0B, 0x3D, 0x4E), null), "Скачанное", saved > 0 ? Count(saved) + " · без сети" : "Пока пусто");
 
+        Section("Сервисы", null);
+        LibRow("ytm", Tile(Ui.Play, YouTubeRed, YouTubeDark, null), YouTubeMusic.Name, "Веб-плеер");
+
         Section("Плейлисты", () => NewList(null));
         foreach (LocalList l in Library.Lists)
             LibRow("pl:" + l.Name, Tile(ListGlyph, Color.FromRgb(0x8E, 0x5B, 0xD6), Color.FromRgb(0x3A, 0x22, 0x63), null), l.Name, "Плейлист · " + Count(l.Files.Count));
@@ -1484,6 +1487,11 @@ sealed partial class PlayerWindow : Window
             info.Text = "Бесконечный поток музыки под ваш вкус";
             Custom(WavePage());
         }
+        else if (view == "ytm")
+        {
+            Head("Веб-плеер", YouTubeMusic.Name, Ui.Play, YouTubeRed, YouTubeDark);
+            Custom(Paragraph("Запустите трек в браузере и выберите источник в меню «Где играет»."));
+        }
         else if (view == "login" && !Station.LoggedIn)
         {
             Head("Яндекс Музыка", "Вход в Яндекс", UserGlyph, Color.FromRgb(0xF2, 0xB1, 0x2C), Color.FromRgb(0x8A, 0x4A, 0x08));
@@ -1611,17 +1619,26 @@ sealed partial class PlayerWindow : Window
             actions.Children.Add(Pill("Добавить папку", AddGlyph, true, AddFolder));
             actions.Children.Add(Pill("Перечитать", AgainGlyph, false, Library.Scan));
         }
+        else if (view == "ytm")
+        {
+            actions.Children.Add(Pill("Открыть YouTube Music", Ui.Play, true, () => OpenYouTube(YouTubeMusic.Home)));
+            actions.Children.Add(Pill("Медиатека", ListGlyph, false, () => OpenYouTube(YouTubeMusic.Collection)));
+        }
+        else if (view == "search")
+        {
+            string q = query;
+            actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => OpenYouTube(YouTubeMusic.Search(q))));
+        }
         else if (view.StartsWith("ym:"))
         {
             string kind = view.Substring(3);
             headPlay = () => OnTarget(kind);
             actions.Children.Add(BigPlay(headPlay));
             /* играет сам плеер; с подключённой колонкой можно выбрать её */
-            if (Station.Snap().Phase == "connected")
+            if (stationConnected)
             {
-                string aim = Aim(kind);
-                actions.Children.Add(Chip("В плеере", aim == "here", () => { Choose(Sources.Own); FillActions(); }));
-                actions.Children.Add(Chip("На Станции", aim == "station", () => { Choose(Sources.StationOnly); FillActions(); }));
+                actions.Children.Add(Chip("В плеере", !ToSpeaker, () => Choose(Sources.Own)));
+                actions.Children.Add(Chip("На Станции", ToSpeaker, () => Choose(Sources.StationOnly)));
             }
             if (kind != "wave") actions.Children.Add(Pill("Скачать все", DownloadGlyph, false, () => { List<Song> all = new List<Song>(); foreach (SongRow r in rows) all.Add(r.Song); Download(all); }));
         }
@@ -1784,10 +1801,7 @@ sealed partial class PlayerWindow : Window
 
     void PlayWaveTile(WaveItem w)
     {
-        if (!Library.YmHere) { ToggleYmHere(); if (!Library.YmHere) return; }
-        Engine.PlayWave(w.Id);
-        Toast("Включаю волну «" + w.Title + "»", true);
-        Dispatcher.BeginInvoke(new Action(() => { if (view == "ym:wave") KeepPage(LoadView); }), DispatcherPriority.Background);
+        PlayWave(w.Id, w.Title, null, ToSpeaker);
     }
 
     // перестроили страницу — остаёмся на том же месте прокрутки
@@ -1801,9 +1815,8 @@ sealed partial class PlayerWindow : Window
 
     UIElement WaveNote()
     {
-        if (Library.YmHere)
-            return Paragraph("Волны играют прямо в плеере и не кончаются: плеер сам догружает треки и сообщает Яндексу, что вы пропустили и что дослушали. Ниже — волны из приложения Яндекса; волну по любому треку — правой кнопкой по нему.");
-        return Paragraph("Волны играют прямо в плеере: нажмите «играть» или любую волну ниже — плеер один раз спросит, включить ли в нём Яндекс Музыку.");
+        if (!Station.LoggedIn) return Paragraph("Войдите в Яндекс, чтобы открыть подборки волн.");
+        return Paragraph("Выберите волну ниже. Волну по треку можно запустить из его меню.");
     }
 
     static TextBlock Paragraph(string text)
@@ -1871,10 +1884,8 @@ sealed partial class PlayerWindow : Window
     }
 
     // где играть Яндекс Музыку: here — сам плеер (неофициально), station — колонка, если выбрана и подключена
-    static string Aim(string kind)
-    {
-        return Library.Target == "station" && Station.Snap().Phase == "connected" ? "station" : "here";
-    }
+    bool stationConnected;
+    bool ToSpeaker { get { return Library.Target == "station" && stationConnected; } }
 
     // Яндекс Музыка в плеере включена — или включаем сейчас, после предупреждения
     bool EnsureYmHere()
@@ -1883,20 +1894,34 @@ sealed partial class PlayerWindow : Window
         return Library.YmHere;
     }
 
-    bool ToSpeaker { get { return Aim("") == "station"; } }
-
     void OnTarget(string kind)
     {
-        if (Aim(kind) == "station") { OnSpeaker(kind); return; }
-        if (!EnsureYmHere()) return;
-        if (kind == "wave") { Engine.PlayWave("user:onyourwave"); Toast("Включаю «Мою волну»", true); }
-        else PlayAll(false);
+        if (kind == "wave") PlayWave(Quick.PersonalWave, null, null, ToSpeaker);
+        else if (ToSpeaker) OnSpeaker(kind);
+        else if (EnsureYmHere()) PlayAll(false);
     }
 
     void OnSpeaker(string kind)
     {
+        if (kind == "wave") { PlayWave(Quick.PersonalWave, null, null, true); return; }
         PauseOwn();
-        Run(() => kind == "wave" ? Station.PlayQuick(Quick.Wave) : Station.YmPlay("playlist", kind), kind == "wave" ? "Включаю «Мою волну» на Станции" : "Включаю на Станции", true);
+        Run(() => Station.YmPlay("playlist", kind), "Включаю на Станции", true);
+    }
+
+    void PlayWave(string id, string title, string artist, bool speaker)
+    {
+        string name = id == Quick.PersonalWave ? "«Мою волну»" :
+            (id.StartsWith("track:", StringComparison.Ordinal) ? "волну по треку «" : "волну «") + title + "»";
+        if (speaker)
+        {
+            Run(() => Station.PlayWave(id, title, artist), "Включаю " + name + " на Станции", true, PauseOwn);
+            return;
+        }
+        if (!EnsureYmHere()) return;
+        Engine.PlayWave(id);
+        Toast("Включаю " + name, true);
+        if (view == "ym:wave")
+            Dispatcher.BeginInvoke(new Action(() => { if (view == "ym:wave") KeepPage(LoadView); }), DispatcherPriority.Background);
     }
 
     void PlayYm(Song s)
@@ -1912,7 +1937,7 @@ sealed partial class PlayerWindow : Window
     void PauseOwn() { if (Engine.Playing) Engine.Toggle(); }
 
     // действие в фоне; null — получилось
-    void Run(Func<string> act, string done, bool speaker)
+    void Run(Func<string> act, string done, bool speaker, Action onSuccess = null)
     {
         Task.Run(() =>
         {
@@ -1921,7 +1946,11 @@ sealed partial class PlayerWindow : Window
             catch (Exception e) { Station.Log("плеер: " + e.Message); error = "Не получилось — попробуйте ещё раз"; }
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (error == null && speaker) Sources.FollowStation();
+                if (error == null)
+                {
+                    if (onSuccess != null) onSuccess();
+                    if (speaker) Sources.FollowStation();
+                }
                 Toast(error ?? done, error == null);
             }));
         });
@@ -2041,7 +2070,7 @@ sealed partial class PlayerWindow : Window
     List<Song> Playable()
     {
         List<Song> res = new List<Song>();
-        bool here = Aim("") == "here";
+        bool here = !ToSpeaker;
         foreach (SongRow r in rows) if ((r.Song.Local || here) && r.Song.Available) res.Add(r.Song);
         return res;
     }
@@ -2099,8 +2128,10 @@ sealed partial class PlayerWindow : Window
 
     void PlayFrom(string text)
     {
+        Uri youtube = YouTubeMusic.Link(text);
+        if (youtube != null) { OpenYouTube(youtube); return; }
         MusicLink link = MusicLink.Parse(text);
-        if (link == null) { Toast("Нужна ссылка на Яндекс Музыку", false); return; }
+        if (link == null) { Toast("Нужна ссылка на Яндекс Музыку или YouTube Music", false); return; }
         if (Station.Snap().Phase == "connected")
         {
             PauseOwn();
@@ -2108,6 +2139,14 @@ sealed partial class PlayerWindow : Window
             return;
         }
         RemotePlay("link", link.Path, link);   // в самом плеере
+    }
+
+    static readonly Color YouTubeRed = Color.FromRgb(0xD6, 0x32, 0x40);
+    static readonly Color YouTubeDark = Color.FromRgb(0x79, 0x1C, 0x29);
+
+    void OpenYouTube(Uri url)
+    {
+        if (!YouTubeMusic.Open(url)) Toast("Не удалось открыть YouTube Music", false);
     }
 
     // ---------- меню ----------
@@ -2319,11 +2358,7 @@ sealed partial class PlayerWindow : Window
         }
         items.Children.Add(Item(liked ? "Убрать из «Мне нравится»" : "Добавить в «Мне нравится»", () => Rate(true), true));
         items.Children.Add(Item(disliked ? "Снять дизлайк" : "Не нравится", () => Rate(false), true));
-        if (Library.YmHere && System.Text.RegularExpressions.Regex.IsMatch(now.Id, "^[0-9]{1,12}$"))
-        {
-            string id = now.Id, title = now.Title;
-            items.Children.Add(Item("Волна по этому треку", () => { Engine.PlayWave("track:" + id); Toast("Включаю волну по треку «" + title + "»", true); }, true));
-        }
+        AddTrackWave(items, now.Id, now.Title, now.Artist, Library.YmHere);
         items.Children.Add(Rule());
         AddShare(items);
         items.Children.Add(Item("Открыть в Яндекс Музыке", OpenTrack, true));
@@ -2331,6 +2366,16 @@ sealed partial class PlayerWindow : Window
     }
 
     void TrackMenu(UIElement anchor) { if (now.HasTrack) ShowMenu(TrackItems(), anchor, PlacementMode.Top); }
+
+    void AddTrackWave(StackPanel items, string id, string title, string artist, bool playHere)
+    {
+        string wave = "track:" + id;
+        if (!Station.IsWave(wave)) return;
+        if (playHere)
+            items.Children.Add(Item("Волна по треку", () => PlayWave(wave, title, artist, false), true));
+        if (stationConnected)
+            items.Children.Add(Item("Волна по треку на Станции", () => PlayWave(wave, title, artist, true), true));
+    }
 
     void RowMenu(SongRow r)
     {
@@ -2364,7 +2409,7 @@ sealed partial class PlayerWindow : Window
             if (s.Available)
             {
                 items.Children.Add(Item("Слушать в плеере", () => { if (!EnsureYmHere()) return; List<Song> here = new List<Song>(); foreach (SongRow x in rows) if (x.Song.Available) here.Add(x.Song); Engine.Context = ""; Engine.Play(here, Math.Max(0, here.IndexOf(s))); }, true));
-                items.Children.Add(Item("Волна по треку", () => { if (!EnsureYmHere()) return; Engine.PlayWave("track:" + s.Id); Toast("Включаю волну по треку «" + s.Title + "»", true); }, true));
+                AddTrackWave(items, s.Id, s.Title, s.Artist, true);
                 items.Children.Add(Item("Играть следующим", () => { if (!EnsureYmHere()) return; Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
                 items.Children.Add(Item("Добавить в очередь", () => { if (!EnsureYmHere()) return; Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
                 if (Downloads.Has(s.Id)) items.Children.Add(Item("Показать файл в папке", () => ShowFile(Downloads.Find(s.Id)), true));
@@ -2732,6 +2777,12 @@ sealed partial class PlayerWindow : Window
     {
         Snapshot s = snapper();
         Snapshot st = Station.Snap();
+        bool connected = st.Phase == "connected";
+        if (stationConnected != connected)
+        {
+            stationConnected = connected;
+            if (view.StartsWith("ym:")) FillActions();
+        }
         bool signed = Station.LoggedIn;
         if (signed != logged)
         {

@@ -231,6 +231,7 @@ static class Players
     public static string Title(string app)
     {
         if (app == Sources.Own) return "Этот плеер";
+        if (YouTubeMusic.IsApp(app)) return YouTubeMusic.Name;
         string a = app.ToLowerInvariant();
         if (a.Contains("resonanceplayer")) return "Плеер Resonance";
         if (a.Contains("spotify")) return "Spotify";
