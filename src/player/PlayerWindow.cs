@@ -312,9 +312,12 @@ sealed partial class PlayerWindow : Window
     bool ymLoading, ymFailed, listLoading, listFailed, logged, instant, topShown;
     double topBackTarget = -1;
     int ticket;
-    string barCover = "", headCover = "", footKey = "", stationKey = "", nextKey = "", activeSourceView = "", activeWaveId = "";
+    string barCover = "", headCover = "", footKey = "", stationKey = "", nextKey = "", activeSourceView = "";
+    string stationSourceView = "", stationWaveId = "";
     Action headPlay;                          // большая кнопка «играть» в шапке раздела
     Popup menu;
+    Grid settingsOverlay;
+    SettingsPanel settingsPanel;
     Func<Snapshot> snapper;
     Snapshot now = new Snapshot();            // что сейчас играет, где бы ни играло
     double volume = -1, muteFrom = 0.5;
@@ -356,8 +359,8 @@ sealed partial class PlayerWindow : Window
             /* размытие делает Windows, как у виджета; нет его — плотный тёмный фон */
             if (!Frost(this)) tint.Fill = new LinearGradientBrush(Color.FromRgb(0x26, 0x29, 0x34), Color.FromRgb(0x15, 0x17, 0x1D), 90);
         };
-        StateChanged += (s, e) => UpdateYouTubeVisibility();
-        IsVisibleChanged += (s, e) => UpdateYouTubeVisibility();
+        StateChanged += (s, e) => SyncYouTubeWindow();
+        IsVisibleChanged += (s, e) => SyncYouTubeWindow();
         Closing += (s, e) => { e.Cancel = true; Remember(); if (CloseRequested != null) CloseRequested(); else Hide(); };
         SizeChanged += (s, e) =>
         {
@@ -767,7 +770,7 @@ sealed partial class PlayerWindow : Window
         IconButton gear = new IconButton(GearGlyph, 34, 15, false);
         gear.GlyphBrush = Ui.Dim;
         Ui.Tip(gear, "Настройки");
-        gear.Click += () => ShowMenu(SettingsPage(), gear, PlacementMode.Top);
+        gear.Click += ShowSettings;
         Grid.SetColumn(gear, 2);
         g.Children.Add(avatar);
         g.Children.Add(t);
@@ -913,9 +916,8 @@ sealed partial class PlayerWindow : Window
         head = new StackPanel { Background = band };
         Grid top = new Grid { Margin = new Thickness(24, 60, 24, 0) };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
-        headArt = new Border { Width = 188, Height = 188, CornerRadius = new CornerRadius(18), VerticalAlignment = VerticalAlignment.Bottom };
+        headArt = new Border { Width = 188, Height = 188, CornerRadius = new CornerRadius(18), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 0) };
         headGlow = new DropShadowEffect { BlurRadius = 70, ShadowDepth = 0, Opacity = 0.8, Color = Calm };
         headArt.Effect = headGlow;
         Grid inside = new Grid();
@@ -934,7 +936,7 @@ sealed partial class PlayerWindow : Window
         words.Children.Add(kindText);
         words.Children.Add(heading);
         words.Children.Add(info);
-        Grid.SetColumn(words, 2);
+        Grid.SetColumn(words, 1);
         top.Children.Add(words);
         head.Children.Add(top);
         actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24, 26, 24, 22), MinHeight = 56 };
@@ -1154,7 +1156,7 @@ sealed partial class PlayerWindow : Window
         Border whereCard = Card(wc);
         whereCard.Cursor = Cursors.Hand;
         Ui.Tip(whereCard, "Выбрать, что показывать и чем управлять");
-        whereCard.MouseLeftButtonUp += (s, e) => ShowMenu(SourcePage(null), whereCard, PlacementMode.Bottom);
+        whereCard.MouseLeftButtonUp += (s, e) => ShowMenu(SourcePage(), whereCard, PlacementMode.Bottom);
         p.Children.Add(whereCard);
 
         // Яндекс Станция: состояние и быстрые кнопки
@@ -1354,7 +1356,7 @@ sealed partial class PlayerWindow : Window
 
         StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         youtubeClipButton = new IconButton(VideoGlyph, 34, 15, false) { Visibility = Visibility.Collapsed };
-        Ui.Tip(youtubeClipButton, "Показать или скрыть клип");
+        Ui.Tip(youtubeClipButton, "Развернуть или свернуть клип");
         youtubeClipButton.Click += () => SetYouTubeClipExpanded(!youtubeClipExpanded);
         lyricsButton = new IconButton("", 34, 15, false);
         lyricsButton.SetVector("M 3,1 L 12,1 A 2,2 0 0 1 14,3 L 14,12 A 2,2 0 0 1 12,14 L 3,14 A 2,2 0 0 1 1,12 L 1,3 A 2,2 0 0 1 3,1 Z M 4.5,4.8 L 10.5,4.8 M 7.5,4.8 L 7.5,10.6", 15, 1.2);
@@ -1381,7 +1383,7 @@ sealed partial class PlayerWindow : Window
         Ui.Tip(volButton, "Без звука");
         paneButton.Click += () => ShowPane(!PaneShown);
         queueButton.Click += () => Go(view == "queue" ? lastView : "queue");
-        sourceButton.Click += () => ShowMenu(SourcePage(null), sourceButton, PlacementMode.Top);
+        sourceButton.Click += () => ShowMenu(SourcePage(), sourceButton, PlacementMode.Top);
         volButton.Click += Mute;
         right.Children.Add(youtubeClipButton);
         right.Children.Add(lyricsButton);
@@ -1403,8 +1405,8 @@ sealed partial class PlayerWindow : Window
         play.Click += PlayPause;
         seek.Moved += () => tCur.Text = Clock(seek.Frac * now.Duration);
         seek.Seek += f => { if (now.HasTrack && now.Duration > 0) Send("seek", f * now.Duration); };
-        loud.Moved += () => { if ((DateTime.UtcNow - loudAt).TotalMilliseconds < 80) return; loudAt = DateTime.UtcNow; Loudness(loud.Frac); };
-        loud.Seek += f => Loudness(f);
+        loud.Moved += () => { if ((DateTime.UtcNow - loudAt).TotalMilliseconds < 80) return; loudAt = DateTime.UtcNow; Loudness(VolumeScale.Volume(loud.Frac, now.Source.Length == 0)); };
+        loud.Seek += f => Loudness(VolumeScale.Volume(f, now.Source.Length == 0));
         bar.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta); };
         return new Border { Background = PanelBack, BorderBrush = Edge(), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(20), Margin = new Thickness(8, 8, 8, 8), Child = bar };
     }
@@ -1442,6 +1444,7 @@ sealed partial class PlayerWindow : Window
     // ---------- разделы ----------
     void Go(string key)
     {
+        CloseSettings();
         if (view == "login" && key != "login" && !Station.LoggedIn) Station.CancelLogin();
         if (view != "queue" && view != "login" && view != "search" && view != key) lastView = view;
         view = key;
@@ -1537,6 +1540,7 @@ sealed partial class PlayerWindow : Window
         headArt.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         Squeeze();
         info.Text = "";
+        info.Visibility = view == "ytm" ? Visibility.Collapsed : Visibility.Visible;
         headGlyph.Text = glyph;
         headArt.Background = new SolidColorBrush(from);
         headGlow.Color = from;
@@ -1674,13 +1678,7 @@ sealed partial class PlayerWindow : Window
             {
                 if (ToSpeaker)
                 {
-                    if (now.HasTrack && now.Source.Length == 0 && (now.Playing || activeSourceView == view))
-                    {
-                        now.Playing = !now.Playing;
-                        if (headPlayButton != null) headPlayButton.Playing = now.Playing;
-                        if (topPlay != null) topPlay.Playing = now.Playing;
-                        Send("playpause", 0);
-                    }
+                    if (IsStationSection(view, Station.Snap())) ToggleStation();
                     else OnTarget(kind);
                 }
                 else if (kind == "wave" && Engine.Wave.Length > 0 && Engine.Current != null) Engine.Toggle();
@@ -1704,7 +1702,7 @@ sealed partial class PlayerWindow : Window
         /* кнопок нет (поиск) — ряд не занимает места, остаётся только отступ до списка */
         bool none = actions.Children.Count == 0;
         actions.MinHeight = none ? 0 : 56;
-        actions.Margin = none ? new Thickness(24, 0, 24, 26) : new Thickness(24, 26, 24, 22);
+        actions.Margin = none ? new Thickness(24, 0, 24, view == "ytm" ? 14 : 26) : new Thickness(24, 26, 24, 22);
     }
 
     RoundPlay BigPlay(Action act)
@@ -1869,7 +1867,7 @@ sealed partial class PlayerWindow : Window
     {
         Color c = Color.FromRgb(0x3A, 0x3D, 0x4A);
         try { c = (Color)ColorConverter.ConvertFromString(w.Color); } catch { }
-        bool on = ToSpeaker ? (activeWaveId == w.Id && now.HasTrack && now.Source.Length == 0) : Engine.Wave == w.Id;
+        bool on = ToSpeaker ? (stationWaveId == w.Id && now.HasTrack && now.Source.Length == 0) : Engine.Wave == w.Id;
         StackPanel p = new StackPanel { Width = 128, Margin = new Thickness(0, 0, 14, 16), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         Grid art = new Grid { Width = 128, Height = 128 };
         art.Children.Add(new Border { CornerRadius = new CornerRadius(20), Background = new SolidColorBrush(c) });
@@ -1909,7 +1907,7 @@ sealed partial class PlayerWindow : Window
 
     void PlayWaveTile(WaveItem w)
     {
-        if (ToSpeaker && activeWaveId == w.Id && now.HasTrack && now.Source.Length == 0) { Send("playpause", 0); return; }
+        if (ToSpeaker && stationWaveId == w.Id && Station.Snap().HasTrack) { ToggleStation(); return; }
         if (!ToSpeaker && Engine.Wave == w.Id && Engine.Current != null) { Engine.Toggle(); return; }
         PlayWave(w.Id, w.Title, null, ToSpeaker);
     }
@@ -2015,26 +2013,20 @@ sealed partial class PlayerWindow : Window
     void OnSpeaker(string kind)
     {
         if (kind == "wave") { PlayWave(Quick.PersonalWave, null, null, true); return; }
-        activeSourceView = "ym:" + kind;
-        activeWaveId = "";
-        PauseOwn();
-        Run(() => Station.YmPlay("playlist", kind), "Включаю на Станции", true);
+        RunOnStation(() => Station.YmPlay("playlist", kind), "Включаю на Станции", "ym:" + kind);
     }
 
     void PlayWave(string id, string title, string artist, bool speaker)
     {
         string name = id == Quick.PersonalWave ? "«Мою волну»" :
             (id.StartsWith("track:", StringComparison.Ordinal) ? "волну по треку «" : "волну «") + title + "»";
-        activeSourceView = "ym:wave";
-        activeWaveId = id;
         if (speaker)
         {
-            Run(() => Station.PlayWave(id, title, artist), "Включаю " + name + " на Станции", true, PauseOwn);
-            if (view == "ym:wave")
-                Dispatcher.BeginInvoke(new Action(() => { if (view == "ym:wave") KeepPage(LoadView); }), DispatcherPriority.Background);
+            RunOnStation(() => Station.PlayWave(id, title, artist), "Включаю " + name + " на Станции", "ym:wave", id);
             return;
         }
         if (!EnsureYmHere()) return;
+        activeSourceView = "ym:wave";
         Engine.PlayWave(id);
         Toast("Включаю " + name, true);
         if (view == "ym:wave")
@@ -2044,10 +2036,9 @@ sealed partial class PlayerWindow : Window
     void PlayYm(Song s)
     {
         if (!s.Available) { Toast("Этот трек в Яндекс Музыке сейчас недоступен", false); return; }
-        activeSourceView = view;
-        activeWaveId = "";
-        if (ToSpeaker) { PauseOwn(); Run(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title, true); return; }
+        if (ToSpeaker) { PlayOnStation(s); return; }
         if (!EnsureYmHere()) return;
+        activeSourceView = view;
         List<Song> here = Playable();
         Engine.Context = "";
         Engine.Play(here, Math.Max(0, here.IndexOf(s)));
@@ -2055,8 +2046,15 @@ sealed partial class PlayerWindow : Window
 
     void PauseOwn() { if (Engine.Playing) Engine.Toggle(); }
 
-    // действие в фоне; null — получилось
-    void Run(Func<string> act, string done, bool speaker, Action onSuccess = null)
+    void ToggleStation() { Task.Run(() => Station.Command("playpause", 0)); }
+
+    void PlayOnStation(Song s)
+    {
+        RunOnStation(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title);
+    }
+
+    // Команда Станции в фоне; null — команда отправлена.
+    void RunOnStation(Func<string> act, string done, string section = "", string wave = "")
     {
         Task.Run(() =>
         {
@@ -2067,8 +2065,12 @@ sealed partial class PlayerWindow : Window
             {
                 if (error == null)
                 {
-                    if (onSuccess != null) onSuccess();
-                    if (speaker) { PauseYouTube(); Sources.FollowStation(); }
+                    stationSourceView = section;
+                    stationWaveId = wave;
+                    PauseOwn();
+                    PauseYouTube();
+                    Sources.FollowStation();
+                    if (view == "ym:wave") KeepPage(LoadView);
                 }
                 Toast(error ?? done, error == null);
             }));
@@ -2183,7 +2185,6 @@ sealed partial class PlayerWindow : Window
         }
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
         activeSourceView = view;
-        activeWaveId = "";
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, mixed ? random.Next(playable.Count) : 0);
     }
@@ -2209,7 +2210,6 @@ sealed partial class PlayerWindow : Window
         if (!s.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(s.Location), false); return; }
         List<Song> playable = Playable();
         activeSourceView = view;
-        activeWaveId = "";
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, Math.Max(0, playable.IndexOf(s)));
     }
@@ -2257,8 +2257,7 @@ sealed partial class PlayerWindow : Window
         if (link == null) { Toast("Нужна ссылка на Яндекс Музыку или YouTube Music", false); return; }
         if (Station.Snap().Phase == "connected")
         {
-            PauseOwn();
-            Run(() => Station.PlayLink(link), "Включаю " + link.What + " на Станции", true);
+            RunOnStation(() => Station.PlayLink(link), "Включаю " + link.What + " на Станции");
             return;
         }
         RemotePlay("link", link.Path, link);   // в самом плеере
@@ -2283,8 +2282,39 @@ sealed partial class PlayerWindow : Window
         menu.IsOpen = true;
     }
 
-    // другая страница того же меню: «Источник ›» и назад
-    void Swap(StackPanel items) { if (menu != null && menu.IsOpen) ((Border)menu.Child).Child = items; }
+    void ShowSettings()
+    {
+        if (settingsOverlay != null) return;
+        if (menu != null) menu.IsOpen = false;
+        settingsOverlay = new Grid { Background = Ui.Brush(0x98, 0, 0, 0) };
+        settingsOverlay.MouseLeftButtonUp += (s, e) => { if (ReferenceEquals(e.Source, settingsOverlay)) CloseSettings(); };
+        settingsPanel = new SettingsPanel(CloseSettings)
+        {
+            Width = 420, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(16)
+        };
+        settingsOverlay.Children.Add(settingsPanel);
+        Grid.SetRow(settingsOverlay, 1);
+        Grid.SetRowSpan(settingsOverlay, 2);
+        rootGrid.Children.Add(settingsOverlay);
+        ShowSettingsPage(false);
+        if (IsActive) settingsPanel.Focus();
+    }
+
+    void ShowSettingsPage(bool source)
+    {
+        if (settingsPanel == null) return;
+        settingsPanel.ShowPage(source ? "Где играет" : "Настройки", source ? (Action)(() => ShowSettingsPage(false)) : null);
+        settingsPanel.Body.Child = source ? SourcePage() : SettingsPage();
+    }
+
+    void CloseSettings()
+    {
+        if (settingsOverlay == null) return;
+        rootGrid.Children.Remove(settingsOverlay);
+        settingsOverlay = null;
+        settingsPanel = null;
+    }
 
     static Border MenuBox(UIElement items)
     {
@@ -2311,6 +2341,7 @@ sealed partial class PlayerWindow : Window
         icon.Margin = new Thickness(11, 1, 0, 0);
         TextBlock t = Ui.Label(text, 13.5, Ui.White, FontWeights.Normal, Ui.Text);
         t.Margin = new Thickness(0, 9, 16, 10);
+        if (picture != null) t.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(t, 1);
         TextBlock v = Ui.Label(value, 12.5, Ui.Faint, FontWeights.Normal, Ui.Text);
         v.VerticalAlignment = VerticalAlignment.Center;
@@ -2324,7 +2355,16 @@ sealed partial class PlayerWindow : Window
         Border b = new Border { Child = g, CornerRadius = new CornerRadius(8), Background = bg, Cursor = Cursors.Hand };
         b.MouseEnter += (x, e) => Ui.Tint(bg, Color.FromArgb(0x1A, 255, 255, 255), 80);
         b.MouseLeave += (x, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 120);
-        b.MouseLeftButtonUp += (x, e) => { e.Handled = true; if (closes && menu != null) menu.IsOpen = false; act(); };
+        b.MouseLeftButtonUp += (x, e) =>
+        {
+            e.Handled = true;
+            if (closes)
+            {
+                if (menu != null) menu.IsOpen = false;
+                if (settingsPanel != null && settingsPanel.IsAncestorOf(b)) CloseSettings();
+            }
+            act();
+        };
         return b;
     }
 
@@ -2347,14 +2387,9 @@ sealed partial class PlayerWindow : Window
     static UIElement Rule() { return new Border { Height = 1, Background = Ui.Brush(0x1F, 255, 255, 255), Margin = new Thickness(8, 4, 8, 4) }; }
 
     // «Где играет»: само выбирает то, что играет, или всегда одно и то же — как в виджете
-    StackPanel SourcePage(Action back)
+    StackPanel SourcePage()
     {
         StackPanel items = new StackPanel { MinWidth = 290 };
-        if (back != null)
-        {
-            items.Children.Add(MenuRow("", "‹   Назад", "", back, false));
-            items.Children.Add(Rule());
-        }
         items.Children.Add(Caption("Что показывать и чем управлять"));
         Snapshot st = Station.Snap();
         bool linked = Sources.Linked(st);
@@ -2402,11 +2437,11 @@ sealed partial class PlayerWindow : Window
     StackPanel SettingsPage()
     {
         StackPanel items = new StackPanel { MinWidth = 300 };
-        items.Children.Add(Nav("Где играет", SourceLabel(), () => Swap(SourcePage(() => Swap(SettingsPage())))));
+        items.Children.Add(Nav("Где играет", SourceLabel(), () => ShowSettingsPage(true)));
         items.Children.Add(Rule());
         bool auto = Autostart;
-        items.Children.Add(Check("Запускать вместе с Windows (в трее)", auto, () => Autostart = !auto));
-        items.Children.Add(Check("Обновлять автоматически", Library.AutoUpdate, () => { Library.AutoUpdate = !Library.AutoUpdate; Library.Save(); }));
+        items.Children.Add(MenuRow(auto ? CheckGlyph : "", "Запускать вместе с Windows (в трее)", "", () => { Autostart = !auto; ShowSettingsPage(false); }, false));
+        items.Children.Add(MenuRow(Library.AutoUpdate ? CheckGlyph : "", "Обновлять автоматически", "", () => { Library.AutoUpdate = !Library.AutoUpdate; Library.Save(); ShowSettingsPage(false); }, false));
         if (Station.LoggedIn) items.Children.Add(Check("Играть Яндекс Музыку в плеере (неофициально)", Library.YmHere, ToggleYmHere));
         items.Children.Add(Item("Проверить обновления (версия " + Updater.Current + ")", () => { if (CheckUpdates != null) CheckUpdates(); }, true));
         items.Children.Add(Item("Что нового в версиях", () => Updater.ShowChanges(null), true));
@@ -2534,7 +2569,7 @@ sealed partial class PlayerWindow : Window
                 else items.Children.Add(Item("Скачать — играть без сети", () => Download(new[] { s }), true));
                 items.Children.Add(Rule());
             }
-            if (Station.Snap().Phase == "connected") items.Children.Add(Item("Включить на Станции", () => { PauseOwn(); Run(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title, true); }, true));
+            if (Station.Snap().Phase == "connected") items.Children.Add(Item("Включить на Станции", () => PlayOnStation(s), true));
             items.Children.Add(Item("Скопировать ссылку", () => Copy(Ym.Url(Ym.TrackPath(s))), true));
         }
         ShowMenu(items, null, PlacementMode.MousePoint);
@@ -2869,9 +2904,9 @@ sealed partial class PlayerWindow : Window
     void Loudness(double v)
     {
         if (!now.HasTrack || volume < 0) return;
-        volume = Math.Max(0, Math.Min(1, Math.Round(v, 2)));
+        volume = Math.Max(0, Math.Min(1, Math.Round(v, now.Source.Length == 0 ? 2 : 3)));
         volumeAt = DateTime.UtcNow;
-        loud.Set(volume);
+        loud.Set(VolumeScale.Position(volume));
         volButton.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
         Send("volume", volume);
     }
@@ -2880,7 +2915,7 @@ sealed partial class PlayerWindow : Window
     void Wheel(int delta)
     {
         if (!now.HasTrack || volume < 0) return;
-        Loudness(Math.Round((volume + Math.Sign(delta) * 0.05) * 20) / 20);
+        Loudness(VolumeScale.Step(volume, delta, now.Source.Length == 0));
     }
 
     void Mute()
@@ -2927,14 +2962,16 @@ sealed partial class PlayerWindow : Window
         Mark();
     }
 
+    bool IsStationSection(string section, Snapshot station)
+    {
+        return station.HasTrack && station.Source.Length == 0 && stationSourceView == section &&
+            (section != "ym:wave" || stationWaveId == Quick.PersonalWave);
+    }
+
     bool IsViewPlaying()
     {
         if (!now.HasTrack || !now.Playing) return false;
-        if (ToSpeaker && now.Source.Length == 0)
-        {
-            if (view == "ym:wave") return true;
-            return activeSourceView == view;
-        }
+        if (ToSpeaker && view.StartsWith("ym:")) return IsStationSection(view, now);
         if (now.Source != Engine.Id) return false;
         if (view == "queue") return true;
         if (view == "ym:wave") return Engine.Wave.Length > 0 && Engine.Playing;
@@ -2955,7 +2992,8 @@ sealed partial class PlayerWindow : Window
         tDur.Text = Clock(d);
         seek.Opacity = track && d > 0 ? 1 : 0.4;
         prev.Opacity = next.Opacity = track ? 1 : 0.4;
-        if (!loud.Dragging) loud.Set(Math.Max(0, volume));
+        if (!loud.Dragging) loud.Set(VolumeScale.Position(volume));
+        loud.ToolTip = track && volume >= 0 ? "Громкость · " + VolumeScale.Text(volume) : null;
         loud.Opacity = track && volume >= 0 ? 1 : 0.35;
         volButton.Glyph = track && volume == 0 ? Ui.Mute : Ui.Volume;
         bool own = !track || s.Source == Engine.Id;
@@ -3166,6 +3204,7 @@ sealed partial class PlayerWindow : Window
 
     void Keys(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && settingsOverlay != null) { CloseSettings(); e.Handled = true; return; }
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
         else if (e.Key == Key.Escape && typing) { ClearSearch(); list.Focus(); }
@@ -3175,8 +3214,8 @@ sealed partial class PlayerWindow : Window
         else if (!typing && e.Key == Key.Space) PlayPause();
         else if (ctrl && !typing && e.Key == Key.Right) { if (now.HasTrack) Send("next", 0); }
         else if (ctrl && !typing && e.Key == Key.Left) { if (now.HasTrack) Send("prev", 0); }
-        else if (ctrl && e.Key == Key.Up) Loudness(volume + 0.1);
-        else if (ctrl && e.Key == Key.Down) Loudness(volume - 0.1);
+        else if (ctrl && e.Key == Key.Up) Wheel(120);
+        else if (ctrl && e.Key == Key.Down) Wheel(-120);
         else if (ctrl && !typing && e.Key == Key.V) PlayClipboard();
         else return;
         e.Handled = true;
@@ -3277,7 +3316,7 @@ sealed partial class PlayerWindow : Window
         Refresh();
         if (menuKind != null)
         {
-            StackPanel items = menuKind == "source" ? SourcePage(null) : menuKind == "track" ? TrackItems() : menuKind == "sleep" ? SleepPage() : SettingsPage();
+            StackPanel items = menuKind == "source" ? SourcePage() : menuKind == "track" ? TrackItems() : menuKind == "sleep" ? SleepPage() : SettingsPage();
             Border box = MenuBox(items);
             Border back = new Border { Background = PanelBack, Child = box };
             back.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));

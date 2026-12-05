@@ -63,6 +63,7 @@ static class PlayerApp
             PlayerWindow w = new PlayerWindow();
             Sources.YouTubeSnap = w.YouTubeSnapshot;
             Sources.YouTubeCommand = w.YouTubeCommand;
+            w.Quit = () => { w.ReleaseYouTubePlayer(); app.Shutdown(); };
             w.Resume();   // где остановились в прошлый раз — на паузе
             if (updated) Engine.TakeHandoff();   // после обновления — ровно то, что играло, и играет дальше
 
@@ -71,7 +72,7 @@ static class PlayerApp
             catch { tray.Icon = System.Drawing.SystemIcons.Application; }
             tray.Text = "Resonance Плеер";
             tray.MouseClick += (s, e) => { if (e.Button == WinForms.MouseButtons.Left) w.Open(); };
-            tray.MouseUp += (s, e) => { if (e.Button == WinForms.MouseButtons.Right) w.TrayMenu(() => app.Shutdown()); };
+            tray.MouseUp += (s, e) => { if (e.Button == WinForms.MouseButtons.Right) w.TrayMenu(w.Quit); };
             tray.Visible = true;
 
             bool told = false;
@@ -79,14 +80,13 @@ static class PlayerApp
             {
                 /* музыка играет или идёт скачивание — прячемся в трей, иначе крестик закрывает программу */
                 bool loading = Downloads.Busy;
-                if (!Engine.Playing && !loading) { app.Shutdown(); return; }
+                if (!Engine.Playing && !loading) { w.Quit(); return; }
                 w.Hide();
                 if (told && !loading) return;
                 told = true;
                 tray.ShowBalloonTip(3000, "Resonance Плеер", loading ? "Скачивание идёт дальше. Выйти можно из меню значка" : "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
             };
-            w.Quit = () => app.Shutdown();
-            app.Exit += (s, e) => { Engine.Remember(); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+            app.Exit += (s, e) => { YouTubeAudio.Stop(); Engine.Remember(); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
             /* место в треке запоминаем и по ходу — на случай, если компьютер выключат, не закрыв плеер */
             DispatcherTimer keep = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
             keep.Tick += (s, e) => { if (Engine.Current != null) { Engine.Remember(); Library.Save(); } };
@@ -207,7 +207,7 @@ static class PlayerApp
                 if (!byHand && (w.IsActive || Downloads.Busy || (Engine.Playing && !seam))) return;
                 byte[] data = file;
                 file = null;
-                Install(app, w, self, found, data);
+                Install(w, self, found, data);
                 return;
             }
             if (!AutoUpdate || DateTime.UtcNow < next) return;
@@ -217,7 +217,7 @@ static class PlayerApp
         timer.Start();
     }
 
-    static void Install(Application app, PlayerWindow w, string self, Release release, byte[] data)
+    static void Install(PlayerWindow w, string self, Release release, byte[] data)
     {
         try
         {
@@ -228,7 +228,7 @@ static class PlayerApp
             try { Process.Start(self, "--updated " + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " " + State(w)); }
             catch { Updater.Restore(self); Engine.TakeHandoff(); throw; }
             Station.Log("плеер: поставлена версия " + release.Version);
-            app.Shutdown();
+            w.Quit();
         }
         catch (Exception e)
         {

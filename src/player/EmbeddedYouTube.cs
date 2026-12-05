@@ -10,6 +10,7 @@ using Microsoft.Web.WebView2.Wpf;
 
 sealed class EmbeddedYouTube : IDisposable
 {
+    static Task<CoreWebView2Environment> environmentTask;
     // Локальный URL для идентификатора ResonanceMini.app из манифеста Windows.
     const string Page = "https://resonancemini.app/embedded-player.html";
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 };
@@ -22,8 +23,14 @@ sealed class EmbeddedYouTube : IDisposable
     Dictionary<string, object> pending;
     string key = "";
     readonly TaskCompletionSource<bool> loaded = new TaskCompletionSource<bool>();
+    readonly Mixer.SessionGain audioGain = new Mixer.SessionGain();
+    const double embedQuietVolume = 0.05;
+    double? quietVolume;
+    bool quietApplied;
+    DateTime nextGainCheck;
     bool visible, ready, wasPlaying, disposed;
-    public Snapshot Current { get; private set; }
+    volatile Snapshot current;
+    public Snapshot Current { get { return current; } }
     public bool Failed { get; private set; }
 
     public WebView2CompositionControl View { get; private set; }
@@ -35,67 +42,16 @@ sealed class EmbeddedYouTube : IDisposable
         View = new WebView2CompositionControl { MinWidth = 200, MinHeight = 200, DefaultBackgroundColor = System.Drawing.Color.FromArgb(17, 17, 17) };
     }
 
-    public static string DataFolder { get { return Path.Combine(Library.Home ?? Station.Dir, "youtube-webview"); } }
-    static readonly object envLock = new object();
-    static bool loaderConfigured;
-    static Task<CoreWebView2Environment> envTask;
-
-    public static async Task<CoreWebView2Environment> GetEnvironmentAsync()
-    {
-        Task<CoreWebView2Environment> task;
-        lock (envLock)
-        {
-            if (!loaderConfigured)
-            {
-                CoreWebView2Environment.SetLoaderDllFolderPath(EmbeddedWebRuntime.LoaderFolder());
-                loaderConfigured = true;
-            }
-            if (envTask == null || envTask.IsFaulted || envTask.IsCanceled)
-            {
-                // В свёрнутом или скрытом окне Chromium иначе душит вкладку: звук обрывается вместе с клипом.
-                var options = new CoreWebView2EnvironmentOptions(
-                    "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling " +
-                    "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding " +
-                    "--disable-background-media-suspend --disable-features=CalculateNativeWinOcclusion");
-                envTask = CoreWebView2Environment.CreateAsync(null, DataFolder, options);
-            }
-            task = envTask;
-        }
-        return await task;
-    }
-
-    public static async Task<bool> SyncCookiesAsync(CoreWebView2 core)
-    {
-        if (core == null) return false;
-        try
-        {
-            // SAPISID обычно лежит на .youtube.com, но при входе через Google может быть только на .google.com.
-            string[] urls = { "https://music.youtube.com", "https://www.youtube.com", "https://www.google.com" };
-            var parts = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            string sapisid = "", sapisid3p = "";
-            foreach (string url in urls)
-            {
-                var cookies = await core.CookieManager.GetCookiesAsync(url);
-                if (cookies == null) continue;
-                foreach (var c in cookies)
-                {
-                    if (seen.Add(c.Name)) parts.Add(c.Name + "=" + c.Value);
-                    if (c.Name == "SAPISID" && sapisid.Length == 0) sapisid = c.Value;
-                    else if (c.Name == "__Secure-3PAPISID" && sapisid3p.Length == 0) sapisid3p = c.Value;
-                }
-            }
-            if (sapisid.Length == 0) sapisid = sapisid3p;
-            if (sapisid.Length == 0 || parts.Count == 0) return false;
-            YouTubeCatalog.SetAuth(string.Join("; ", parts), sapisid);
-            return true;
-        }
-        catch { return false; }
-    }
-
     public async Task Initialize()
     {
-        var environment = await GetEnvironmentAsync();
+        EmbeddedWebRuntime.ConfigureLoader();
+        if (environmentTask == null || environmentTask.IsFaulted || environmentTask.IsCanceled)
+        {
+            // Профиль встроенного плеера отделён от прежнего окна входа.
+            string dataFolder = Path.Combine(Library.Home ?? Station.Dir, "youtube-embed-webview");
+            environmentTask = CoreWebView2Environment.CreateAsync(null, dataFolder);
+        }
+        var environment = await environmentTask;
         if (disposed) return;
         await View.EnsureCoreWebView2Async(environment);
         if (disposed) return;
@@ -117,7 +73,7 @@ sealed class EmbeddedYouTube : IDisposable
         {
             ready = false;
             Failed = true;
-            Current = null;
+            current = null;
             loaded.TrySetResult(false);
             status("Встроенный проигрыватель отключился. Откройте трек ещё раз.");
         };
@@ -142,7 +98,7 @@ sealed class EmbeddedYouTube : IDisposable
     void LoadCurrent()
     {
         key = Guid.NewGuid().ToString("N");
-        Current = null;
+        current = null;
         wasPlaying = false;
         pending = new Dictionary<string, object>
         {
@@ -177,7 +133,36 @@ sealed class EmbeddedYouTube : IDisposable
         if (!ready) return;
         if (queue.Count > 0 && action == "next") Step(1);
         else if (queue.Count > 0 && action == "prev") Step(-1);
+        else if (action == "volume") SetVolume(value);
         else Send(new Dictionary<string, object> { { "action", action }, { "value", value } });
+    }
+
+    void SetVolume(double value)
+    {
+        quietVolume = value > 0 && value < embedQuietVolume ? (double?)value : null;
+        quietApplied = quietVolume.HasValue && ApplyAudioGain(quietVolume.Value / embedQuietVolume);
+        nextGainCheck = DateTime.UtcNow.AddMilliseconds(500);
+        if (!quietVolume.HasValue) ApplyAudioGain(1);
+        SetEmbedVolume(quietVolume.HasValue ? embedQuietVolume : Math.Round(value, 2));
+    }
+
+    void SetEmbedVolume(double value)
+    {
+        Send(new Dictionary<string, object> { { "action", "volume" }, { "value", value } });
+    }
+
+    bool ApplyAudioGain(double multiplier)
+    {
+        var core = View.CoreWebView2;
+        if (core == null) return false;
+        try
+        {
+            var pids = new HashSet<uint> { core.BrowserProcessId };
+            foreach (var process in core.Environment.GetProcessInfos()) pids.Add((uint)process.ProcessId);
+            return audioGain.Set(pids, multiplier);
+        }
+        catch (InvalidOperationException) { return false; }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
     }
 
     void Send(Dictionary<string, object> message)
@@ -204,7 +189,6 @@ sealed class EmbeddedYouTube : IDisposable
                 PublishVisibility();
                 if (pending != null) Send(pending);
                 loaded.TrySetResult(true);
-                var syncTask = SyncCookiesAsync(View.CoreWebView2);
                 break;
             case "state":
                 if (Equals(Value(data, "key"), key)) UpdateState(data);
@@ -238,18 +222,24 @@ sealed class EmbeddedYouTube : IDisposable
             if (YouTubeMusic.CoverUrl(track.Cover)) cover = track.Cover;
         }
         bool active = Flag(data, "playing");
-        Current = new Snapshot
+        if (quietVolume.HasValue && active && DateTime.UtcNow >= nextGainCheck)
+        {
+            nextGainCheck = DateTime.UtcNow.AddSeconds(1);
+            quietApplied = ApplyAudioGain(quietVolume.Value / embedQuietVolume);
+        }
+        current = new Snapshot
         {
             Source = YouTubeMusic.Source, Name = YouTubeMusic.Name, Phase = "connected", Id = YouTubeMusic.Source + ":" + id,
-            Title = title.Length > 0 ? title : id, Artist = artist, HasTrack = true, Playing = active,
+            Title = title.Length > 0 ? title : id, Artist = artist.Length > 0 ? artist : YouTubeMusic.Name, HasTrack = true, Playing = active,
             Cover = cover,
             HasNext = queue.Count == 0 ? Flag(data, "next") : queueIndex + 1 < queue.Count,
             HasPrev = queue.Count == 0 ? Flag(data, "prev") : queueIndex > 0,
-            Duration = Number(data, "duration"), Progress = Number(data, "position"), Volume = Number(data, "volume")
+            Duration = Number(data, "duration"), Progress = Number(data, "position"),
+            Volume = quietApplied && quietVolume.HasValue ? quietVolume.Value : Number(data, "volume")
         };
         if (active && !wasPlaying) { status(""); playing(); }
         wasPlaying = active;
-        if (Flag(data, "ended") && queueIndex + 1 < queue.Count) Step(1);
+        if (visible && Flag(data, "ended") && queueIndex + 1 < queue.Count) Step(1);
     }
 
     static object Value(Dictionary<string, object> data, string key)
@@ -271,6 +261,7 @@ sealed class EmbeddedYouTube : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        if (quietVolume.HasValue) ApplyAudioGain(1);
         View.Dispose();
     }
 }

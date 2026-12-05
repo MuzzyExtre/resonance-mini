@@ -8,9 +8,15 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 static class PlayerLink
 {
+    public const string YouTubeStatus = "ytm-state";
+    public const string YouTubeControl = "ytm-control";
+    const int YouTubeStatusLimit = 8192;
+    static volatile Snapshot youtube;
+
     static string Name
     {
         get
@@ -24,6 +30,11 @@ static class PlayerLink
     // спросить плеер; null — плеер не открыт или не ответил
     public static string Send(string line, int timeoutMs)
     {
+        return Send(line, timeoutMs, 400);
+    }
+
+    static string Send(string line, int timeoutMs, int maxReply)
+    {
         try
         {
             using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", Name, PipeDirection.InOut))
@@ -33,12 +44,42 @@ static class PlayerLink
                 w.WriteLine(line.Replace('\r', ' ').Replace('\n', ' '));
                 StreamReader r = new StreamReader(pipe, new UTF8Encoding(false));
                 /* у каналов в .NET Framework нет тайм-аута чтения — ждём ответ сами и, не дождавшись, закрываем канал */
-                System.Threading.Tasks.Task<string> read = System.Threading.Tasks.Task.Run(() => ReadLine(r, 400));
+                System.Threading.Tasks.Task<string> read = System.Threading.Tasks.Task.Run(() => ReadLine(r, maxReply));
                 if (!read.Wait(timeoutMs)) return null;
                 return read.Result;
             }
         }
         catch { return null; }
+    }
+
+    public static Snapshot YouTubeSnapshot() { return youtube; }
+
+    public static void TrackYouTube()
+    {
+        var watcher = new Thread(() =>
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = YouTubeStatusLimit };
+            while (true)
+            {
+                string payload = Send(YouTubeStatus, 300, YouTubeStatusLimit);
+                Snapshot track = null;
+                if (!string.IsNullOrEmpty(payload) && payload[0] == '{')
+                {
+                    try { track = json.Deserialize<Snapshot>(payload); }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                }
+                youtube = track != null && track.HasTrack && track.Source == YouTubeMusic.Source ? track : null;
+                Thread.Sleep(500);
+            }
+        });
+        watcher.IsBackground = true;
+        watcher.Start();
+    }
+
+    public static void SendYouTubeControl(string command, double value)
+    {
+        Send(YouTubeControl + " " + command + " " + value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), 600);
     }
 
     // строка не длиннее max — чужой длинный поток в память не берём

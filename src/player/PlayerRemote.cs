@@ -5,16 +5,31 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows;
 
 sealed partial class PlayerWindow
 {
+    static readonly JavaScriptSerializer remoteJson = new JavaScriptSerializer();
     public Action UpdateRequested;   // виджет сообщил, что вышла новая версия плеера
 
     // из фонового потока. Ответ: ok — делаем; ask — нужно подтверждение в окне плеера; иначе — ошибка
     public string Remote(string line)
     {
         line = (line ?? "").Trim();
+        if (line == PlayerLink.YouTubeStatus) return remoteJson.Serialize(YouTubeSnapshot());
+        if (line.StartsWith(PlayerLink.YouTubeControl + " ", StringComparison.Ordinal))
+        {
+            Match control = Regex.Match(line, @"\Aytm-control (play|pause|playpause|next|prev|seek|volume) ([0-9]{1,8}(?:\.[0-9]{1,3})?)\z");
+            Snapshot track = YouTubeSnapshot();
+            if (!control.Success || track == null) return "error";
+            string action = control.Groups[1].Value;
+            double value = double.Parse(control.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (action == "volume") value = Math.Min(1, value);
+            if (action == "seek") value = Math.Min(track.Duration, value);
+            YouTubeCommand(action, value);
+            return "ok";
+        }
         if (line == "youtube" || line.StartsWith("youtube ", StringComparison.Ordinal))
         {
             Uri url = line.Length > 8 ? YouTubeMusic.Link(line.Substring(8)) : null;

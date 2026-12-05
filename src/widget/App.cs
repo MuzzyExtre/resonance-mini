@@ -153,6 +153,9 @@ static class App
             tray.Visible = true;
 
             Sources.Choice = set.Source;
+            Sources.YouTubeSnap = PlayerLink.YouTubeSnapshot;
+            Sources.YouTubeCommand = PlayerLink.SendYouTubeControl;
+            PlayerLink.TrackYouTube();
             w.SourceChanged = source => { set.Source = source; set.Save(); };
             w.TopmostChanged = top => { set.Top = top; set.Save(); };
             w.LookChanged = () => { set.Scale = w.Scale; set.Fade = w.Fade; set.Glow = w.Glow; set.Radius = w.Corner; set.Mini = w.Mini; set.Overlay = w.Overlay; set.Clear = w.Clear; set.Taskbar = w.Taskbar; set.Outside = w.Outside; set.Rates = w.Rates; set.BarWidth = w.BarWidth; set.BarOffset = w.BarOffset; set.Save(); };

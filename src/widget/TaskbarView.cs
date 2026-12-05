@@ -121,7 +121,7 @@ sealed partial class MiniWindow
     // раз в 400 мс: стоим на панели или, пока что-то на весь экран, показываемся обычным виджетом
     void WatchBar()
     {
-        if ((!taskbar && !suspended) || changing) return;
+        if (settingsPanel != null || (!taskbar && !suspended) || changing) return;
         TaskPanel p = Chosen(Panels());
         if (p != null && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
         {
@@ -232,6 +232,7 @@ sealed partial class MiniWindow
         bar.MouseEnter += (s, e) => barHover.Background = Ui.Brush(0x22, 128, 128, 128);
         bar.MouseLeave += (s, e) => barHover.Background = Brushes.Transparent;
         card.Children.Insert(card.Children.IndexOf(toast), bar);   // подсказки остаются поверх
+        if (coverUri.Length > 0) BarCover((artFront ? artA : artB).Source as BitmapSource);
     }
 
     /* вызывается из ShowState: true — раскладку сделали здесь. На экране входа полоса уступает обычному окну */
@@ -262,7 +263,9 @@ sealed partial class MiniWindow
         barArtist.Text = track ? s.Artist : s.Name.Length > 0 ? s.Name : "Resonance Mini";
         bool controlsOn = s.Phase == "connected";
         barPlay.Visibility = controlsOn ? Visibility.Visible : Visibility.Collapsed;
-        barPrev.Visibility = barNext.Visibility = controlsOn && track ? Visibility.Visible : Visibility.Collapsed;
+        bool youtube = s.Source == YouTubeMusic.Source;
+        barPrev.Visibility = controlsOn && track && (!youtube || s.HasPrev) ? Visibility.Visible : Visibility.Collapsed;
+        barNext.Visibility = controlsOn && track && (!youtube || s.HasNext) ? Visibility.Visible : Visibility.Collapsed;
         barPlay.Glyph = track && s.Playing ? Ui.Pause : Ui.Play;
         bool can = track && s.CanRate;
         bool fresh = s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5;
@@ -431,7 +434,7 @@ sealed partial class MiniWindow
     /* следим за панелью задач: сменили разрешение, тему, значков у часов стало больше, кто-то на весь экран */
     void PlaceBar(bool resizing = false)
     {
-        if (!taskbar || !barDocked || hwnd == IntPtr.Zero || (!resizing && Mouse.LeftButton == MouseButtonState.Pressed)) return;
+        if (settingsPanel != null || !taskbar || !barDocked || hwnd == IntPtr.Zero || (!resizing && Mouse.LeftButton == MouseButtonState.Pressed)) return;
         TaskPanel p = resizePanel ?? Chosen(Panels());
         if (p == null) return;
         barLight = LightTaskbar();

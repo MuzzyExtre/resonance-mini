@@ -325,7 +325,7 @@ static class Sources
     // включили музыку в своём плеере — показываем её
     public static void Follow(string source) { shown = source; }
 
-    /* проигрывание этой же программы — есть только в плеере, виджет видит плеер через Windows, как Spotify */
+    /* Локальные треки виджет видит через Windows, а встроенный YouTube получает через канал плеера. */
     public const string Own = "resonance";
     public static Func<Snapshot> OwnSnap = null;              // null — своего проигрывания нет
     public static Action<string, double> OwnCommand = null;
@@ -383,6 +383,7 @@ static class Sources
         string main = Players.MainApp();
         local = Players.Snap(main);
         if (local != null) { shown = main; return local; }
+        if (youtube != null) { shown = YouTubeMusic.Source; return youtube; }
         shown = StationOnly;
         /* колонки рядом нет (или вход нужен только для лайков) — не пишем «Ищу Станцию», пока её не выбрали */
         return linked && station.Phase == "connected" ? station : new Snapshot { Phase = "idle", Note = station.Note == "relogin" ? station.Note : "" };
@@ -441,7 +442,8 @@ static class Mixer
     interface IAudioSessionControl2
     {
         int NotImpl1(); int NotImpl2(); int NotImpl3(); int NotImpl4(); int NotImpl5(); int NotImpl6();
-        int NotImpl7(); int NotImpl8(); int NotImpl9(); int NotImpl10(); int NotImpl11();
+        int NotImpl7(); int NotImpl8(); int NotImpl9(); int NotImpl10();
+        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
         [PreserveSig] int GetProcessId(out uint pid);
     }
 
@@ -471,8 +473,7 @@ static class Mixer
         return a.EndsWith(".exe") ? a.Substring(0, a.Length - 4) : a;
     }
 
-    // обходит звуковые сеансы всех устройств вывода: имя процесса и его регулятор
-    static void Each(Action<string, ISimpleAudioVolume> act)
+    static void EachSession(Action<uint, IAudioSessionControl2, ISimpleAudioVolume> act)
     {
         IMMDeviceEnumerator en = (IMMDeviceEnumerator)new Enumerator();
         IMMDeviceCollection devices;
@@ -492,14 +493,59 @@ static class Mixer
                 object session;
                 uint pid;
                 if (sessions.GetSession(i, out session) != 0) continue;
-                if (((IAudioSessionControl2)session).GetProcessId(out pid) < 0 || pid == 0) continue;
-                try
-                {
-                    using (Process p = Process.GetProcessById((int)pid)) act(p.ProcessName.ToLowerInvariant(), (ISimpleAudioVolume)session);
-                }
-                catch (ArgumentException) { }   // процесс уже закрылся
-                catch (InvalidOperationException) { }
+                var control = (IAudioSessionControl2)session;
+                if (control.GetProcessId(out pid) < 0 || pid == 0) continue;
+                act(pid, control, (ISimpleAudioVolume)session);
             }
+        }
+    }
+
+    static void Each(Action<string, ISimpleAudioVolume> act)
+    {
+        EachSession((pid, control, volume) =>
+        {
+            try { using (Process p = Process.GetProcessById((int)pid)) act(p.ProcessName.ToLowerInvariant(), volume); }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+        });
+    }
+
+    // Учитываем уровень, который пользователь выставил в Windows, и возвращаем его при выходе из тихого режима.
+    public sealed class SessionGain
+    {
+        sealed class Level { public float Original, Applied; }
+        readonly Dictionary<string, Level> levels = new Dictionary<string, Level>();
+
+        public bool Set(ISet<uint> processes, double multiplier)
+        {
+            if (multiplier == 1 && levels.Count == 0) return true;
+            bool done = false;
+            var live = new HashSet<string>();
+            try
+            {
+                EachSession((pid, control, volume) =>
+                {
+                    string id;
+                    float current;
+                    if (!processes.Contains(pid) || control.GetSessionInstanceIdentifier(out id) != 0 ||
+                        string.IsNullOrEmpty(id) || volume.GetMasterVolume(out current) != 0) return;
+                    live.Add(id);
+                    Level level;
+                    bool held = levels.TryGetValue(id, out level) && Math.Abs(level.Applied - current) < 0.0001;
+                    if (multiplier == 1 && !held) { levels.Remove(id); return; }
+                    float original = held ? level.Original : current;
+                    float target = original * (float)multiplier;
+                    Guid context = Guid.Empty;
+                    if (Math.Abs(current - target) >= 0.0001 && volume.SetMasterVolume(target, ref context) != 0) return;
+                    if (multiplier == 1) levels.Remove(id);
+                    else levels[id] = new Level { Original = original, Applied = target };
+                    done = true;
+                });
+                foreach (string id in new List<string>(levels.Keys)) if (!live.Contains(id)) levels.Remove(id);
+            }
+            catch (COMException) { }
+            catch (InvalidCastException) { }
+            return done;
         }
     }
 

@@ -151,7 +151,7 @@ static class Library
         if (!loaded) return;
         Dictionary<string, object> d = new Dictionary<string, object>();
         d["folders"] = Folders.ToArray();
-        d["volume"] = Math.Round(Volume, 2); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
+        d["volume"] = Math.Round(Volume, 3); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
         d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate; d["ymHere"] = YmHere;
         Dictionary<string, object> resume = new Dictionary<string, object>();
         resume["file"] = ResumeFile; resume["context"] = ResumeContext; resume["at"] = Math.Round(ResumeAt, 1);

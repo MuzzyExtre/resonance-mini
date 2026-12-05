@@ -1,8 +1,22 @@
 ﻿# Resonance Mini — сборка готовых exe виджета и плеера в папку dist (для раздачи). Им ничего не нужно,
 # кроме .NET Framework 4.8. Встроенный YouTube использует установленный в Windows WebView2 Runtime.
+param([string]$GoogleOAuthClient)
+
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $out = Join-Path $root 'dist'
+
+$googleOAuthResource = ''
+if ($GoogleOAuthClient) {
+    $googleOAuthFile = (Resolve-Path -LiteralPath $GoogleOAuthClient).Path
+    try { $installed = (Get-Content -LiteralPath $googleOAuthFile -Raw | ConvertFrom-Json).installed }
+    catch { throw 'Не удалось прочитать JSON клиента Google.' }
+    if ($installed.client_id -notmatch '^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$' -or
+        [string]::IsNullOrWhiteSpace($installed.client_secret)) {
+        throw 'Для сборки нужен JSON OAuth-клиента Google типа Desktop app.'
+    }
+    $googleOAuthResource = "/resource:$googleOAuthFile,Resonance.YouTubeOAuth.json"
+}
 
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $fw 'csc.exe'))) { $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
@@ -59,6 +73,7 @@ foreach ($program in @(@('widget', 'ResonanceMini.exe', 'app.ico'), @('player', 
                    "/r:$webViewSdk\Microsoft.Web.WebView2.Core.dll", "/r:$webViewSdk\Microsoft.Web.WebView2.Wpf.dll",
                    "/resource:$(Join-Path $root 'src\youtube-player\player.html'),EmbeddedWeb.player.html")
         $extra += $webViewFiles.Values | ForEach-Object { "/resource:$webViewSdk\$_,EmbeddedWeb.$_" }
+        if ($googleOAuthResource) { $extra += $googleOAuthResource }
     }
     & $csc @opts @extra "/win32icon:$(Join-Path $root $program[2])" "/out:$exe" (Get-Sources $program[0])
     if ($LASTEXITCODE -ne 0) { Write-Host 'Ошибка сборки / Build failed'; exit 1 }

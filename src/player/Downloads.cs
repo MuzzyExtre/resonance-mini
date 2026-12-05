@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -18,6 +19,9 @@ static class Downloads
     static readonly List<Song> queue = new List<Song>();
     static bool working;
     static int done, failed, total;
+    static int youtubePending;
+    static readonly SemaphoreSlim youtubeQueue = new SemaphoreSlim(1);
+    const string YouTubePrefix = "youtube-music:";
 
     public static event Action Changed;                     // из любого потока
 
@@ -45,7 +49,10 @@ static class Downloads
         {
             if (!File.Exists(IndexPath)) return;
             Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(IndexPath)) as Dictionary<string, object>;
-            if (d != null) foreach (KeyValuePair<string, object> kv in d) if (IsId(kv.Key) && kv.Value is string) files[kv.Key] = (string)kv.Value;
+            if (d != null) foreach (KeyValuePair<string, object> kv in d)
+                if ((IsId(kv.Key) || (kv.Key.StartsWith(YouTubePrefix, StringComparison.Ordinal) &&
+                    YouTubeMusic.IsVideoId(kv.Key.Substring(YouTubePrefix.Length)))) && kv.Value is string)
+                    files[kv.Key] = (string)kv.Value;
         }
         catch (Exception e) { Station.Log("плеер: список скачанного не прочитался — " + e.Message); }
     }
@@ -66,6 +73,16 @@ static class Downloads
     public static string Find(string id)
     {
         if (!IsId(id)) return null;
+        return FindFile(id);
+    }
+
+    public static string FindYouTube(string id)
+    {
+        return YouTubeMusic.IsVideoId(id) ? FindFile(YouTubePrefix + id) : null;
+    }
+
+    static string FindFile(string id)
+    {
         string f;
         lock (sync) { Load(); if (!files.TryGetValue(id, out f)) return null; }
         return File.Exists(f) ? f : null;
@@ -92,7 +109,7 @@ static class Downloads
         lock (sync) { Load(); return files.ContainsKey(id); }
     }
 
-    public static bool Busy { get { lock (sync) return working; } }
+    public static bool Busy { get { lock (sync) return working || Volatile.Read(ref youtubePending) > 0; } }
 
     public static string Progress
     {
@@ -100,7 +117,7 @@ static class Downloads
         {
             lock (sync)
             {
-                if (!working) return "";
+                if (!working) return Volatile.Read(ref youtubePending) > 0 ? "Скачиваю аудио YouTube Music…" : "";
                 string text = "Скачиваю: " + done + " из " + total + (failed > 0 ? ", не вышло " + failed : "");
                 if (resumeAt > DateTime.Now) text += " · Яндекс просит подождать, продолжу в " + resumeAt.ToString("HH:mm");
                 return text;
@@ -187,6 +204,60 @@ static class Downloads
         lock (sync) resumeAt = DateTime.MinValue;
     }
 
+    public static async Task<string> AddYouTube(string id, string title, string artist)
+    {
+        if (!YouTubeMusic.IsVideoId(id)) throw new ArgumentException("Некорректный трек YouTube Music.");
+        Interlocked.Increment(ref youtubePending);
+        await youtubeQueue.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            string path = await Task.Run(() => SaveYouTube(id, title, artist)).ConfigureAwait(false);
+            Application app = Application.Current;
+            if (app != null && !app.Dispatcher.HasShutdownStarted) await app.Dispatcher.InvokeAsync(Show);
+            return path;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref youtubePending);
+            youtubeQueue.Release();
+        }
+    }
+
+    static string SaveYouTube(string id, string title, string artist)
+    {
+        string existing = FindYouTube(id);
+        if (existing != null) return existing;
+
+        string folder = Path.Combine(Folder, YouTubeMusic.Name);
+        Directory.CreateDirectory(folder);
+        string name = Clean(string.IsNullOrEmpty(artist) ? title : artist + " - " + title, id);
+        string stem = Path.Combine(folder, name);
+        string path = stem + ".m4a";
+        for (int i = 2; File.Exists(path); i++) path = stem + " (" + i + ").m4a";
+
+        string work = Path.Combine(Library.Home ?? Station.Dir, "youtube-download-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        string part = path + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            YouTubeAudio.Download(id, work);
+            File.Copy(Path.Combine(work, "audio.m4a"), part);
+            File.Move(part, path);
+            lock (sync) { Load(); files[YouTubePrefix + id] = path; SaveIndex(); }
+            return path;
+        }
+        finally
+        {
+            try { File.Delete(part); } catch (IOException) { }
+            try
+            {
+                foreach (string file in Directory.GetFiles(work)) File.Delete(file);
+                Directory.Delete(work);
+            }
+            catch (IOException) { }
+        }
+    }
+
     public static event Action<int, int> Finished;          // в потоке окна: сколько скачано и сколько не вышло
 
     // чтобы скачанное было и во «Всех треках»: папка — в списке папок плеера
@@ -252,6 +323,7 @@ static class Downloads
         foreach (char c in text ?? "") b.Append(Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 || char.IsControl(c) ? '_' : c);
         string name = Regex.Replace(b.ToString(), @"\s+", " ").Trim().TrimEnd('.', ' ');
         if (name.Length > 120) name = name.Substring(0, 120).TrimEnd('.', ' ');
+        if (Regex.IsMatch(name, @"\A(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|\z)", RegexOptions.IgnoreCase)) name = "_" + name;
         return name.Length > 0 ? name : "Трек " + id;
     }
 

@@ -12,7 +12,7 @@ sealed partial class PlayerWindow
         public YouTubeCatalogItem Entry;
         public YouTubeCatalogKind? Filter;
         public string Query = "", Error = "", More = "";
-        public bool Loading;
+        public bool Loading, Account;
         public readonly List<YouTubeCatalogItem> Items = new List<YouTubeCatalogItem>();
     }
 
@@ -40,7 +40,7 @@ sealed partial class PlayerWindow
         string q = text.Trim();
         if (q.Length > 200) q = q.Substring(0, 200);
         if (q.Length == 0) { SelectYouTube(false, null, ""); return; }
-        if (youtubeCatalog != null && youtubeCatalog.Entry == null && q == youtubeCatalog.Query &&
+        if (youtubeCatalog != null && !youtubeCatalog.Account && youtubeCatalog.Entry == null && q == youtubeCatalog.Query &&
             (youtubeCatalog.Error.Length == 0 || youtubeCatalog.Loading))
         {
             if (view != "ytm") Go("ytm");
@@ -54,12 +54,30 @@ sealed partial class PlayerWindow
         LoadYouTubeCatalog(false);
     }
 
+    void OpenGooglePlaylists()
+    {
+        ClearYouTubeCatalog();
+        youtubeCatalog = new CatalogView { Account = true };
+        SyncYouTubeSearchText();
+        page.ScrollToTop();
+        LoadYouTubeCatalog(false);
+    }
+
+    void OpenWebLibrary(string id, string title, YouTubeCatalogKind kind)
+    {
+        ClearYouTubeCatalog();
+        youtubeCatalog = new CatalogView { Account = true, Entry = new YouTubeCatalogItem(kind, id, title, "", "") };
+        SyncYouTubeSearchText();
+        page.ScrollToTop();
+        LoadYouTubeCatalog(false);
+    }
+
     void OpenYouTubeCatalog(YouTubeCatalogItem item)
     {
         CancelYouTubeCatalog();
         youtubeCatalogBack.Push(youtubeCatalog);
         string query = youtubeCatalog.Query;
-        youtubeCatalog = new CatalogView { Entry = item, Query = query };
+        youtubeCatalog = new CatalogView { Entry = item, Query = query, Account = youtubeCatalog.Account };
         page.ScrollToTop();
         LoadYouTubeCatalog(false);
     }
@@ -85,9 +103,14 @@ sealed partial class PlayerWindow
 
         try
         {
-            YouTubeCatalogPage found = current.Entry == null ?
-                await YouTubeCatalog.Search(current.Query, request.Token) :
-                await YouTubeCatalog.Browse(current.Entry, more ? current.More : "", request.Token);
+            string next = more ? current.More : "";
+            YouTubeCatalogPage found = current.Account
+                ? (youtubeAccount == null
+                    ? await youtubeWebAccount.Browse(current.Entry, next, request.Token)
+                    : await youtubeAccount.Playlists(current.Entry, next, request.Token))
+                : current.Entry == null
+                    ? await YouTubeCatalog.Search(current.Query, request.Token)
+                    : await YouTubeCatalog.Browse(current.Entry, next, request.Token);
             if (request.IsCancellationRequested || !ReferenceEquals(youtubeCatalog, current)) return;
             if (!more) current.Items.Clear();
             var known = new HashSet<string>(current.Items.Select(item => item.Id), StringComparer.Ordinal);
@@ -99,7 +122,8 @@ sealed partial class PlayerWindow
         {
             if (!request.IsCancellationRequested && ReferenceEquals(youtubeCatalog, current))
             {
-                current.Error = "Не удалось загрузить каталог YouTube Music.";
+                current.Error = current.Account && e is System.IO.InvalidDataException
+                    ? e.Message : "Не удалось загрузить каталог YouTube Music.";
                 Station.Log("YouTube: каталог — " + e.GetType().Name);
             }
         }
@@ -122,18 +146,9 @@ sealed partial class PlayerWindow
     void DrawYouTubeCatalog()
     {
         CatalogView current = youtubeCatalog;
-        var buttons = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var buttons = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
         if (youtubeCatalogBack.Count > 0) buttons.Children.Add(Pill("Назад", "", false, BackYouTubeCatalog));
-        if (YouTubeCatalog.SignedIn)
-        {
-            string activeId = current.Entry == null ? "" : current.Entry.Id;
-            buttons.Children.Add(Chip("Понравившиеся", activeId == "FEmusic_liked_videos", () => OpenYouTubeBrowse("FEmusic_liked_videos", "Понравившиеся", YouTubeCatalogKind.Playlist)));
-            buttons.Children.Add(Chip("Плейлисты", activeId == "FEmusic_liked_playlists", () => OpenYouTubeBrowse("FEmusic_liked_playlists", "Плейлисты", YouTubeCatalogKind.Artist)));
-            buttons.Children.Add(Chip("Подборки", activeId == "FEmusic_home", () => OpenYouTubeBrowse("FEmusic_home", "Подборки", YouTubeCatalogKind.Artist)));
-        }
-        if ((youtubeLibrary ?? (youtubeLibrary = YouTubeLibrary.Load())).Tracks.Count > 0 || !YouTubeCatalog.SignedIn)
-            buttons.Children.Add(Pill("Медиатека", FolderGlyph, false, () => { youtubeStayLocal = true; SelectYouTube(false, null, ""); }));
-        if (current.Entry == null && current.Items.Count > 0)
+        if (!current.Account && current.Entry == null && current.Items.Count > 0)
         {
             AddCatalogFilter(buttons, current, null, "Все");
             AddCatalogFilter(buttons, current, YouTubeCatalogKind.Track, "Треки");
@@ -142,20 +157,21 @@ sealed partial class PlayerWindow
             AddCatalogFilter(buttons, current, YouTubeCatalogKind.Playlist, "Плейлисты");
             AddCatalogFilter(buttons, current, YouTubeCatalogKind.Artist, "Исполнители");
         }
-        youtubeRows.Children.Add(buttons);
+        AddYouTubeButtons(youtubeRows, buttons);
 
         if (current.Entry != null && current.Entry.Kind != YouTubeCatalogKind.Artist)
         {
             var tracks = CatalogTracks(current, null);
             if (tracks.Count > 0)
             {
-                youtubeRows.Children.Add(Pill("Слушать", Ui.Play, true, () =>
+                var play = Pill("Слушать", Ui.Play, true, () =>
                 {
-                    if (current.Entry.Kind == YouTubeCatalogKind.Playlist &&
-                        current.Entry.Id.StartsWith("VL", StringComparison.Ordinal) && current.More.Length > 0)
+                    if (!current.Account && current.Entry.Kind == YouTubeCatalogKind.Playlist && current.More.Length > 0)
                         PlayYouTube(new List<YouTubeTrack>(), 0, current.Entry.Id.Substring(2));
                     else PlayYouTube(tracks, 0, "");
-                }));
+                });
+                play.Margin = new Thickness(0, 0, 0, 8);
+                youtubeRows.Children.Add(play);
                 AddYouTubeTracks(tracks, tracks.Count);
             }
         }
@@ -175,7 +191,7 @@ sealed partial class PlayerWindow
             youtubeRows.Children.Add(Pill("Повторить", AgainGlyph, false, () => LoadYouTubeCatalog(current.Items.Count > 0)));
         }
         else if (current.Items.Count == 0) youtubeRows.Children.Add(Paragraph("Ничего не нашлось."));
-        else if (current.Entry != null && current.More.Length > 0)
+        else if (current.More.Length > 0)
             youtubeRows.Children.Add(Pill("Показать ещё", AddGlyph, false, () => LoadYouTubeCatalog(true)));
     }
 
@@ -221,7 +237,7 @@ sealed partial class PlayerWindow
     void CatalogHeading(string label)
     {
         TextBlock heading = Ui.Label(label, 15, Ui.White, FontWeights.SemiBold, Ui.Display);
-        heading.Margin = new Thickness(0, 12, 0, 3);
+        heading.Margin = new Thickness(0, 8, 0, 6);
         youtubeRows.Children.Add(heading);
     }
 

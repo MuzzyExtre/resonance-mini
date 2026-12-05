@@ -16,13 +16,14 @@ let player;
 let current = "";
 let visible = false;
 const send = data => window.chrome.webview.postMessage(data);
+const isVisible = () => visible && !document.hidden;
 
 function onYouTubeIframeAPIReady() {
   player = new YT.Player("player", {
-    playerVars: { origin: location.origin, playsinline: 1, autoplay: 1 },
+    playerVars: { origin: location.origin, playsinline: 1, controls: 0 },
     events: {
       onReady: () => send({ type: "ready" }),
-      onStateChange: () => report(),
+      onStateChange: () => { if (!isVisible() && player.getPlayerState() === 1) player.pauseVideo(); report(); },
       onError: event => send({ type: "error", code: event.data }),
       onAutoplayBlocked: () => send({ type: "autoplayBlocked" })
     }
@@ -45,6 +46,7 @@ function report() {
 
 function setVisibility(value) {
   visible = value;
+  if (!isVisible()) player?.pauseVideo?.();
 }
 
 window.chrome.webview.addEventListener("message", event => {
@@ -55,25 +57,34 @@ window.chrome.webview.addEventListener("message", event => {
   if (request.action === "load") {
     current = request.key;
     if (request.list) {
-      player.loadPlaylist({ listType: "playlist", list: request.list });
+      const options = { listType: "playlist", list: request.list };
+      if (isVisible()) player.loadPlaylist(options); else player.cuePlaylist(options);
     } else if (request.id) {
-      player.loadVideoById(request.id);
+      if (isVisible()) player.loadVideoById(request.id); else player.cueVideoById(request.id);
     }
     return;
   }
 
   if (request.action === "pause") player.pauseVideo();
-  else if (request.action === "volume") { player.setVolume(request.value * 100); player.unMute(); }
-  else if (request.action === "seek") player.seekTo(request.value, true);
-  else if (request.action === "play") player.playVideo();
-  else if (request.action === "playpause") {
-    if (player.getPlayerState() === 1) player.pauseVideo(); else player.playVideo();
+  else if (request.action === "volume") {
+    if (request.value === 0) player.mute();
+    else { player.setVolume(Math.round(request.value * 100)); player.unMute(); }
   }
-  else if (request.action === "next") player.nextVideo();
-  else if (request.action === "prev") player.previousVideo();
+  else if (request.action === "seek") player.seekTo(request.value, true);
+  else if (isVisible()) {
+    if (request.action === "play") player.playVideo();
+    else if (request.action === "playpause") {
+      if (player.getPlayerState() === 1) player.pauseVideo(); else player.playVideo();
+    }
+    else if (request.action === "next") player.nextVideo();
+    else if (request.action === "prev") player.previousVideo();
+  }
   report();
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) setTimeout(() => { if (document.hidden) player?.pauseVideo?.(); }, 250);
+});
 setInterval(report, 500);
 </script>
 <script src="https://www.youtube.com/iframe_api" async></script>

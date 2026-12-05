@@ -2,10 +2,12 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Microsoft.Web.WebView2.Core;
 
 static class EmbeddedWebRuntime
 {
     static readonly Assembly Program = typeof(EmbeddedWebRuntime).Assembly;
+    static bool loaderConfigured;
     // Имя типа совпадает только у типов из одного экземпляра загруженной сборки.
     static readonly Lazy<Assembly> Core = new Lazy<Assembly>(() => Assembly.Load(Resource("Microsoft.Web.WebView2.Core.dll")));
     static readonly Lazy<Assembly> Wpf = new Lazy<Assembly>(() => Assembly.Load(Resource("Microsoft.Web.WebView2.Wpf.dll")));
@@ -30,6 +32,13 @@ static class EmbeddedWebRuntime
             input.CopyTo(buffer);
             return buffer.ToArray();
         }
+    }
+
+    public static void ConfigureLoader()
+    {
+        if (loaderConfigured) return;
+        CoreWebView2Environment.SetLoaderDllFolderPath(LoaderFolder());
+        loaderConfigured = true;
     }
 
     public static string LoaderFolder()

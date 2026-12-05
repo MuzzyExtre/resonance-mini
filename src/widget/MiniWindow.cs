@@ -117,7 +117,7 @@ sealed partial class MiniWindow : Window
     public Action CheckUpdates;
     public void Notify(string text, bool ok) { Toast(text, ok); }
     // мышь над виджетом или открыто меню — не время перезапускаться
-    public bool InUse { get { return IsMouseOver || (menu != null && menu.IsOpen) || dragEdge != 0; } }
+    public bool InUse { get { return IsMouseOver || settingsPanel != null || (menu != null && menu.IsOpen) || dragEdge != 0; } }
     public Action<bool> SetAutostart;
 
     public MiniWindow()
@@ -331,8 +331,8 @@ sealed partial class MiniWindow : Window
         dislike.Click += () => Rate(false);
         share.Click += ShowShare;
         sound.Click += ShowVolume;
-        more.Click += () => ShowMenu(more);
-        moreLogin.Click += () => ShowMenu(moreLogin);
+        more.Click += () => ShowSettings("");
+        moreLogin.Click += () => ShowSettings("");
         openIcon.MouseEnter += (s, e) => openIcon.Foreground = Ui.White;
         openIcon.MouseLeave += (s, e) => openIcon.Foreground = Ui.Faint;
         openIcon.MouseLeftButtonDown += (s, e) => e.Handled = true;
@@ -356,7 +356,7 @@ sealed partial class MiniWindow : Window
             if (docked) Dock(Home);
             if (Moved != null) Moved();
         };
-        card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowMenu(null); };
+        card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowSettings(""); };
         card.MouseWheel += (s, e) =>
         {
             if (taskbar) Wheel(e.Delta);
@@ -435,7 +435,9 @@ sealed partial class MiniWindow : Window
         KeyDown += (s, e) =>
         {
             bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-            if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
+            if (e.Key == Key.Escape && settingsPanel != null) CloseSettings();
+            else if (settingsPanel != null) return;
+            else if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
             else if (ctrl && (e.Key == Key.OemMinus || e.Key == Key.Subtract)) Zoom(scale - 0.1);
             else if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) Zoom(1);
             else if (ctrl && e.Key == Key.V) PlayClipboard();
@@ -450,7 +452,7 @@ sealed partial class MiniWindow : Window
 
         /* раз в 200 мс: состояние колонки и позиция (полоса движется на доли пикселя — чаще не нужно) */
         poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        poll.Tick += (s, e) => { Apply(Sources.Snap()); Tick(); };
+        poll.Tick += (s, e) => { RefreshSources(); Tick(); };
         volHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
         volHide.Tick += (s, e) => { volHide.Stop(); Ui.Fade(volPill, 0, 250); };
         toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
@@ -459,7 +461,18 @@ sealed partial class MiniWindow : Window
         ShowState(new Snapshot { Phase = "search" });
     }
 
-    public void Start() { poll.Start(); Apply(Sources.Snap()); }
+    bool youtubePlaying;
+
+    public void Start() { poll.Start(); RefreshSources(); }
+
+    void RefreshSources()
+    {
+        Snapshot track = PlayerLink.YouTubeSnapshot();
+        bool playing = track != null && track.Playing;
+        if (playing && !youtubePlaying) Sources.Follow(YouTubeMusic.Source);
+        youtubePlaying = playing;
+        Apply(Sources.Snap());
+    }
 
     // ---------- обычный и мини-вид ----------
     public void SetMini(bool on, bool save)
@@ -515,7 +528,16 @@ sealed partial class MiniWindow : Window
 
     // место обложки в покое — оно и запоминается
     Point? moving;                 // оверлей переезжает: это место обложки, куда он встаёт
-    public Point Home { get { return moving.HasValue ? moving.Value : taskbar && barDocked ? floating : docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top); } }
+    public Point Home
+    {
+        get
+        {
+            if (settingsPanel != null) return settingsHome;
+            if (moving.HasValue) return moving.Value;
+            if (taskbar && barDocked) return floating;
+            return docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top);
+        }
+    }
 
     double CoverX { get { return mirrored ? MiniW - Pad - Art : Pad; } }
 
@@ -617,7 +639,7 @@ sealed partial class MiniWindow : Window
        Не сворачиваемся, пока открыто меню, нажата кнопка мыши или видна подсказка */
     void FoldWhenAway()
     {
-        bool busy = (menu != null && menu.IsOpen) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None || toastHide.IsEnabled;
+        bool busy = settingsPanel != null || (menu != null && menu.IsOpen) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None || toastHide.IsEnabled;
         if (busy || CursorInside()) { away = 0; return; }
         if (++away >= 3) Unfold(false);
     }
@@ -633,7 +655,7 @@ sealed partial class MiniWindow : Window
     /* в правой половине экрана обложка встаёт к правому краю, в левой — к левому */
     void UpdateSide()
     {
-        if (taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
+        if (settingsPanel != null || taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
         /* раскрытую панель оверлея тащат — она остаётся под мышью, а обложка и кнопки меняются местами.
            В остальное время сторону оверлея решает Dock */
         if (overlay && !(dragging && open && docked)) return;
@@ -809,6 +831,7 @@ sealed partial class MiniWindow : Window
 
     void ShowState(Snapshot s)
     {
+        if (settingsPanel != null) return;
         bool linking = s.Phase == "unlinked" || s.Phase == "login";
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
         login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
@@ -836,7 +859,9 @@ sealed partial class MiniWindow : Window
         bool track = s.HasTrack;
         controls.Visibility = sound.Visibility = s.Phase == "connected" ? Visibility.Visible : Visibility.Collapsed;
         sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
-        prev.Visibility = next.Visibility = track ? Visibility.Visible : Visibility.Collapsed;
+        bool youtube = s.Source == YouTubeMusic.Source;
+        prev.Visibility = track && (!youtube || s.HasPrev) ? Visibility.Visible : Visibility.Collapsed;
+        next.Visibility = track && (!youtube || s.HasNext) ? Visibility.Visible : Visibility.Collapsed;
         progressRow.Visibility = Compact ? Visibility.Collapsed : track && s.Duration > 0 ? Visibility.Visible : Visibility.Hidden;
         if (track)
         {
@@ -919,8 +944,8 @@ sealed partial class MiniWindow : Window
     void Wheel(int delta)
     {
         if (last.Phase != "connected" || volume < 0) return;
-        SetVolume(Math.Round((volume + Math.Sign(delta) * 0.1) * 10) / 10);
-        volText.Text = Ui.Percent(volume);
+        SetVolume(VolumeScale.Step(volume, delta, last.Source.Length == 0));
+        volText.Text = VolumeScale.Text(volume);
         Ui.Fade(volPill, 1, 120);
         volHide.Stop(); volHide.Start();
     }
@@ -930,7 +955,7 @@ sealed partial class MiniWindow : Window
         volume = Clamp(v, 0, 1);
         volAt = DateTime.UtcNow;
         sound.Glyph = volume == 0 ? Ui.Mute : Ui.Volume;
-        if (Math.Abs(volume - volSent) > 0.001) { volSent = volume; Send("volume", volume); }
+        if (volume != volSent) { volSent = volume; Send("volume", volume); }
     }
 
     // кнопка громкости: шкала. У плеера на компьютере это регулятор приложения в микшере Windows
@@ -947,24 +972,30 @@ sealed partial class MiniWindow : Window
         Grid head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        TextBlock val = Ui.Label(Ui.Percent(Math.Max(0, volume)), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
+        TextBlock val = Ui.Label(VolumeScale.Text(volume), 12.5, Ui.Dim, FontWeights.SemiBold, Ui.Text);
         Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular);
         Grid.SetColumn(val, 1);
         head.Children.Add(Ui.Label("Громкость", 13, Ui.White, FontWeights.Normal, Ui.Text)); head.Children.Add(val);
         SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
-        bar.Set(volume);
+        bar.Set(VolumeScale.Position(volume));
         DateTime sent = DateTime.MinValue;
         /* пока тянут, шлём не чаще десяти раз в секунду; отпустили — точное значение. Пока открыта
            шкала, источник может смениться — тогда чужую громкость не трогаем */
         bar.Moved += () =>
         {
-            val.Text = Ui.Percent(bar.Frac);
+            double level = VolumeScale.Volume(bar.Frac, source.Length == 0);
+            val.Text = VolumeScale.Text(level);
             if (last.Source != source || (DateTime.UtcNow - sent).TotalMilliseconds < 100) return;
             sent = DateTime.UtcNow;
-            SetVolume(Math.Round(bar.Frac, 2));
+            SetVolume(level);
         };
-        bar.Seek += f => { if (last.Source == source) SetVolume(Math.Round(f, 2)); val.Text = Ui.Percent(f); };
-        TextBlock hint = Ui.Label(source.Length > 0 ? Players.Title(source) + " в микшере Windows" : "Яндекс Станция", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
+        bar.Seek += f =>
+        {
+            double level = VolumeScale.Volume(f, source.Length == 0);
+            if (last.Source == source) SetVolume(level);
+            val.Text = VolumeScale.Text(level);
+        };
+        TextBlock hint = Ui.Label(source.Length > 0 ? Players.Title(source) : "Яндекс Станция", 11, Ui.Faint, FontWeights.Normal, Ui.Text);
         hint.Margin = new Thickness(0, 1, 0, 0);
         p.Children.Add(head); p.Children.Add(bar); p.Children.Add(hint);
         return p;
@@ -1129,7 +1160,7 @@ sealed partial class MiniWindow : Window
        иначе виджет мог бы закрыть собственное меню или подсказку */
     IntPtr[] OnTop()
     {
-        if (!Topmost || !IsVisible || IsMouseOver || (menu != null && menu.IsOpen)) return new IntPtr[0];
+        if (!Topmost || !IsVisible || IsMouseOver || settingsPanel != null || (menu != null && menu.IsOpen)) return new IntPtr[0];
         IntPtr glass = under != null && under.Ok ? new WindowInteropHelper(under).Handle : IntPtr.Zero;
         return new[] { glass, hwnd };
     }
@@ -1152,8 +1183,10 @@ sealed partial class MiniWindow : Window
         if (under == null || !under.Ok || !IsLoaded) return;
         under.Topmost = Topmost;
         Rect whole = new Rect(0, 0, ActualWidth, ActualHeight);
-        Rect part = Folding ? new Rect(shown.X * scale, shown.Y * scale, shown.Width * scale, shown.Height * scale) : whole;
-        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), part, (Folding ? shownRadius : radius) * scale);
+        bool folding = settingsPanel == null && Folding;
+        Rect part = folding ? new Rect(shown.X * scale, shown.Y * scale, shown.Width * scale, shown.Height * scale) : whole;
+        double corner = settingsPanel != null ? settingsPanel.CornerRadius.TopLeft : (folding ? shownRadius : radius) * scale;
+        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), part, corner);
     }
 
     void Saved() { if (LookChanged != null) LookChanged(); }
@@ -1195,7 +1228,7 @@ sealed partial class MiniWindow : Window
 
     void KeepCorner()
     {
-        if (!anchorPending) return;
+        if (!anchorPending || settingsPanel != null) return;
         anchorPending = false;
         if (anchorRight) Left = anchorX - ActualWidth;
         if (anchorBottom) Top = anchorY - ActualHeight;
@@ -1312,7 +1345,8 @@ sealed partial class MiniWindow : Window
             BitmapImage img = null;
             try
             {
-                byte[] b = uri.StartsWith("local:") ? Players.Cover(uri) : Station.Cover(uri, "400x400");
+                byte[] b = uri.StartsWith("local:") ? Players.Cover(uri) :
+                    YouTubeMusic.CoverUrl(uri) ? Station.YouTubeCover(uri) : Station.Cover(uri, "400x400");
                 if (b != null)
                 {
                     img = new BitmapImage();
@@ -1351,8 +1385,6 @@ sealed partial class MiniWindow : Window
 
     // ---------- меню ----------
     Popup menu;    // открытое меню — общее или «Поделиться»
-    void ShowMenu(UIElement anchor) { OpenPopup(BuildMenu(""), anchor); }
-
     void OpenPopup(Border box, UIElement anchor)
     {
         if (menu != null) menu.IsOpen = false;
@@ -1395,10 +1427,13 @@ sealed partial class MiniWindow : Window
         Snapshot station = Station.Snap();
         bool linked = Sources.Linked(station);
         box.Tag = page;
-        if (page.Length > 0)
+        string name = QuickPage(page) ?? (page == "view" ? "Вид" : page == "look" ? "Оформление" :
+            page == "source" ? "Источник" : page == "settings" ? "Общие настройки" : "Настройки виджета");
+        string back = BackOf(page);
+        if (settingsPanel != null && ReferenceEquals(box, settingsPanel.Body))
+            settingsPanel.ShowPage(name, page.Length == 0 ? null : (Action)(() => Fill(box, back)));
+        else if (page.Length > 0)
         {
-            string name = QuickPage(page) ?? (page == "view" ? "Вид" : page == "look" ? "Оформление" : page == "source" ? "Источник" : "Настройки");
-            string back = BackOf(page);
             items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, back)));
             items.Children.Add(Rule());
         }
@@ -1457,10 +1492,10 @@ sealed partial class MiniWindow : Window
             items.Children.Add(MenuItem("Открыть плеер", null, () => { if (OpenPlayer != null) OpenPlayer(); }));
             items.Children.Add(MenuItem("YouTube Music", null, () => OpenYouTube(null)));
             AddQuick(items, box, station);
-            items.Children.Add(NavItem("Вид", view, () => Fill(box, "view")));
-            items.Children.Add(NavItem("Оформление", "", () => Fill(box, "look")));
-            items.Children.Add(NavItem("Источник", source, () => Fill(box, "source")));
-            items.Children.Add(NavItem("Настройки", "", () => Fill(box, "settings")));
+            items.Children.Add(NavItem("Вид", view, () => OpenSettingsPage("view")));
+            items.Children.Add(NavItem("Оформление", "", () => OpenSettingsPage("look")));
+            items.Children.Add(NavItem("Источник", source, () => OpenSettingsPage("source")));
+            items.Children.Add(NavItem("Настройки", "", () => OpenSettingsPage("settings")));
             items.Children.Add(Rule());
             bool speaker = station.Phase == "connected", player = HasPlayer && linked;
             if (speaker && player)
@@ -1516,6 +1551,7 @@ sealed partial class MiniWindow : Window
         string choice = Sources.Choice;
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;   // Станцию отключили — работает «Авто»
         List<string> apps = Players.Apps();
+        if (PlayerLink.YouTubeSnapshot() != null && !apps.Contains(YouTubeMusic.Source)) apps.Insert(0, YouTubeMusic.Source);
         items.Children.Add(SourceItem("Авто — что сейчас играет", Sources.Auto, choice));
         if (linked) items.Children.Add(SourceItem("Яндекс Станция", Sources.StationOnly, choice));
         foreach (string app in apps) items.Children.Add(SourceItem(Players.Title(app), app, choice));
@@ -1663,7 +1699,17 @@ sealed partial class MiniWindow : Window
         row.Background = Brushes.Transparent;
         wrap.MouseEnter += (s, e) => Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100);
         wrap.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150);
-        wrap.MouseLeftButtonUp += (s, e) => { if (menu != null) menu.IsOpen = false; act(); };
+        wrap.MouseLeftButtonUp += (s, e) =>
+        {
+            e.Handled = true;
+            if (menu != null) menu.IsOpen = false;
+            var panel = settingsPanel;
+            bool inline = panel != null && panel.IsAncestorOf(wrap);
+            string page = inline ? (string)panel.Body.Tag : "";
+            if (inline && (!check.HasValue || page == "view")) CloseSettings();
+            act();
+            if (inline && ReferenceEquals(settingsPanel, panel)) Fill(panel.Body, page);
+        };
         return wrap;
     }
 
