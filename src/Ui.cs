@@ -131,6 +131,7 @@ sealed class IconButton : Border
     readonly TextBlock glyph;
     readonly SolidColorBrush bg, hover;
     readonly ScaleTransform scale = new ScaleTransform(1, 1);
+    System.Windows.Shapes.Path vector;
     public event Action Click;
 
     public IconButton(string g, double size, double font, bool filled)
@@ -161,7 +162,28 @@ sealed class IconButton : Border
     }
 
     public string Glyph { set { glyph.Text = value; } }
-    public Brush GlyphBrush { set { glyph.Foreground = value; } }
+    public Brush GlyphBrush { set { glyph.Foreground = value; if (vector != null) vector.Stroke = value; } }
+    public FontFamily GlyphFont { set { glyph.FontFamily = value; } }
+    public FontWeight GlyphWeight { set { glyph.FontWeight = value; } }
+
+    public void SetVector(string data, double size, double stroke)
+    {
+        vector = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(data),
+            Stroke = glyph.Foreground,
+            StrokeThickness = stroke,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            Width = size,
+            Height = size,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Child = vector;
+    }
 
     public void PerformClick() { if (Click != null) Click(); }
 

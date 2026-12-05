@@ -124,7 +124,15 @@ sealed partial class PlayerWindow
         CatalogView current = youtubeCatalog;
         var buttons = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
         if (youtubeCatalogBack.Count > 0) buttons.Children.Add(Pill("Назад", "", false, BackYouTubeCatalog));
-        buttons.Children.Add(Pill("Моя медиатека", FolderGlyph, false, () => SelectYouTube(false, null, "")));
+        if (YouTubeCatalog.SignedIn)
+        {
+            string activeId = current.Entry == null ? "" : current.Entry.Id;
+            buttons.Children.Add(Chip("Понравившиеся", activeId == "FEmusic_liked_videos", () => OpenYouTubeBrowse("FEmusic_liked_videos", "Понравившиеся", YouTubeCatalogKind.Playlist)));
+            buttons.Children.Add(Chip("Плейлисты", activeId == "FEmusic_liked_playlists", () => OpenYouTubeBrowse("FEmusic_liked_playlists", "Плейлисты", YouTubeCatalogKind.Artist)));
+            buttons.Children.Add(Chip("Подборки", activeId == "FEmusic_home", () => OpenYouTubeBrowse("FEmusic_home", "Подборки", YouTubeCatalogKind.Artist)));
+        }
+        if ((youtubeLibrary ?? (youtubeLibrary = YouTubeLibrary.Load())).Tracks.Count > 0 || !YouTubeCatalog.SignedIn)
+            buttons.Children.Add(Pill("Медиатека", FolderGlyph, false, () => { youtubeStayLocal = true; SelectYouTube(false, null, ""); }));
         if (current.Entry == null && current.Items.Count > 0)
         {
             AddCatalogFilter(buttons, current, null, "Все");
@@ -143,7 +151,8 @@ sealed partial class PlayerWindow
             {
                 youtubeRows.Children.Add(Pill("Слушать", Ui.Play, true, () =>
                 {
-                    if (current.Entry.Kind == YouTubeCatalogKind.Playlist && current.More.Length > 0)
+                    if (current.Entry.Kind == YouTubeCatalogKind.Playlist &&
+                        current.Entry.Id.StartsWith("VL", StringComparison.Ordinal) && current.More.Length > 0)
                         PlayYouTube(new List<YouTubeTrack>(), 0, current.Entry.Id.Substring(2));
                     else PlayYouTube(tracks, 0, "");
                 }));

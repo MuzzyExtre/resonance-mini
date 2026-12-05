@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 
 sealed partial class PlayerWindow
@@ -20,17 +22,24 @@ sealed partial class PlayerWindow
     TextBlock youtubeStatus, youtubeDockStatus, youtubeDockTitle;
     readonly List<Tuple<Border, string>> youtubeCovers = new List<Tuple<Border, string>>();
     bool youtubeClipExpanded;
-    bool youtubePlaylists, youtubeImporting;
+    bool youtubePlaylists, youtubeImporting, youtubeStayLocal;
     string youtubeFilter = "", youtubeMessage = "";
     int youtubeLimit = YouTubePageSize;
 
     UIElement YouTubePage()
     {
         if (youtubeLibrary == null) youtubeLibrary = YouTubeLibrary.Load();
+        YouTubeCatalog.LoadAuth();
+        if (YouTubeCatalog.SignedIn && youtubeCatalog == null && !youtubeStayLocal && youtubeFilter.Length == 0 && !youtubePlaylists && youtubePlaylist == null)
+            youtubeCatalog = new CatalogView { Entry = new YouTubeCatalogItem(YouTubeCatalogKind.Playlist, "FEmusic_liked_videos", "Понравившиеся", "", ""), Query = "" };
         var body = new StackPanel();
         var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
         tools.Children.Add(Pill("Включить по ссылке", LinkGlyph, true, PlayYouTubeClipboard));
         tools.Children.Add(Pill("Импорт Takeout", FolderGlyph, false, ImportYouTube));
+        if (!YouTubeCatalog.SignedIn)
+            tools.Children.Add(Pill("Войти в Google", UserGlyph, false, LoginYouTubeGoogle));
+        else
+            tools.Children.Add(Pill("Выйти из Google", UserGlyph, false, LogoutYouTubeGoogle));
         body.Children.Add(tools);
 
         youtubeStatus = Paragraph(youtubeMessage);
@@ -38,7 +47,10 @@ sealed partial class PlayerWindow
         body.Children.Add(youtubeStatus);
         youtubeRows = new StackPanel();
         body.Children.Add(youtubeRows);
-        DrawYouTubeLibrary();
+        if (youtubeCatalog != null && youtubeCatalog.Items.Count == 0 && !youtubeCatalog.Loading && youtubeCatalog.Error.Length == 0)
+            LoadYouTubeCatalog(false);
+        else
+            DrawYouTubeLibrary();
         return body;
     }
 
@@ -72,7 +84,7 @@ sealed partial class PlayerWindow
         {
             Child = dock, Background = PanelBack, BorderBrush = Edge(), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 8, 0, 0),
-            Padding = new Thickness(10, 8, 10, 8), Visibility = Visibility.Collapsed
+            Padding = new Thickness(10, 8, 10, 8), Visibility = Visibility.Collapsed, ClipToBounds = true
         };
         return youtubeDock;
     }
@@ -80,15 +92,39 @@ sealed partial class PlayerWindow
     void AttachYouTubeView()
     {
         youtubeSlot.Child = youtubePlayer != null ? youtubePlayer.View : null;
-        youtubeDock.Visibility = youtubePlayer == null ? Visibility.Collapsed : Visibility.Visible;
-        SetYouTubeClipExpanded(youtubeClipExpanded);
+        SetYouTubeClipExpanded(youtubePlayer != null && youtubeClipExpanded);
+        if (youtubeClipButton != null) youtubeClipButton.Visibility = youtubePlayer != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void SetYouTubeClipExpanded(bool expanded)
     {
         youtubeClipExpanded = expanded;
-        youtubeExpandClip.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+        youtubeExpandClip.Visibility = Visibility.Collapsed;
         youtubeCollapseClip.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        youtubeDock.Visibility = youtubePlayer != null ? Visibility.Visible : Visibility.Collapsed;
+        if (expanded)
+        {
+            youtubeDock.Height = double.NaN;
+            youtubeDock.Margin = new Thickness(0, 8, 0, 0);
+            youtubeDock.Padding = new Thickness(10, 8, 10, 8);
+            youtubeDock.BorderThickness = new Thickness(1);
+            youtubeDock.Opacity = 1;
+            youtubeDock.IsHitTestVisible = true;
+        }
+        else
+        {
+            youtubeDock.Height = 0;
+            youtubeDock.Margin = new Thickness(0);
+            youtubeDock.Padding = new Thickness(0);
+            youtubeDock.BorderThickness = new Thickness(0);
+            youtubeDock.Opacity = 0;
+            youtubeDock.IsHitTestVisible = false;
+        }
+        if (youtubeClipButton != null)
+        {
+            youtubeClipButton.Visibility = youtubePlayer != null ? Visibility.Visible : Visibility.Collapsed;
+            youtubeClipButton.GlyphBrush = expanded ? Gold : Ui.Dim;
+        }
         if (youtubePlayer == null) return;
         youtubePlayer.View.Width = expanded ? double.NaN : 220;
         youtubePlayer.View.Height = expanded ? 284 : 200;
@@ -160,14 +196,28 @@ sealed partial class PlayerWindow
         if (youtubeCatalog != null) { DrawYouTubeCatalog(); return; }
         if (youtubeLibrary.Tracks.Count == 0)
         {
+            if (YouTubeCatalog.SignedIn)
+            {
+                var googleTabs = new WrapPanel { Margin = new Thickness(0, 4, 0, 12) };
+                googleTabs.Children.Add(Chip("Понравившиеся", false, () => OpenYouTubeBrowse("FEmusic_liked_videos", "Понравившиеся", YouTubeCatalogKind.Playlist)));
+                googleTabs.Children.Add(Chip("Плейлисты", false, () => OpenYouTubeBrowse("FEmusic_liked_playlists", "Плейлисты", YouTubeCatalogKind.Artist)));
+                googleTabs.Children.Add(Chip("Подборки", false, () => OpenYouTubeBrowse("FEmusic_home", "Подборки", YouTubeCatalogKind.Artist)));
+                youtubeRows.Children.Add(googleTabs);
+            }
             youtubeRows.Children.Add(Paragraph("Введите исполнителя или трек в поиске вверху. Свои песни и плейлисты можно импортировать из Google Takeout."));
             return;
         }
 
         var tabs = new WrapPanel { Margin = new Thickness(0, 4, 0, 12) };
+        if (YouTubeCatalog.SignedIn)
+        {
+            tabs.Children.Add(Chip("Понравившиеся", false, () => OpenYouTubeBrowse("FEmusic_liked_videos", "Понравившиеся", YouTubeCatalogKind.Playlist)));
+            tabs.Children.Add(Chip("Плейлисты Google", false, () => OpenYouTubeBrowse("FEmusic_liked_playlists", "Плейлисты", YouTubeCatalogKind.Artist)));
+            tabs.Children.Add(Chip("Подборки", false, () => OpenYouTubeBrowse("FEmusic_home", "Подборки", YouTubeCatalogKind.Artist)));
+        }
         bool songsSelected = !youtubePlaylists && youtubePlaylist == null && youtubeFilter.Length == 0;
-        tabs.Children.Add(Chip("Песни", songsSelected, () => SelectYouTube(false, null, "")));
-        tabs.Children.Add(Chip("Плейлисты", youtubePlaylists, () => SelectYouTube(true, null, "")));
+        tabs.Children.Add(Chip("Импорт · Песни", songsSelected, () => SelectYouTube(false, null, "")));
+        tabs.Children.Add(Chip("Импорт · Плейлисты", youtubePlaylists, () => SelectYouTube(true, null, "")));
         youtubeRows.Children.Add(tabs);
         if (youtubePlaylists)
         {
@@ -257,6 +307,8 @@ sealed partial class PlayerWindow
 
     async void PlayYouTube(IList<YouTubeTrack> tracks, int index, string playlist)
     {
+        activeSourceView = "ytm";
+        activeWaveId = "";
         if (view != "ytm") Go("ytm");
         try
         {
@@ -297,6 +349,8 @@ sealed partial class PlayerWindow
     void YouTubeBeganPlaying()
     {
         PauseOwn();
+        activeSourceView = "ytm";
+        activeWaveId = "";
         if (Sources.Choice != YouTubeMusic.Source) Choose(YouTubeMusic.Source);
     }
 
@@ -334,12 +388,103 @@ sealed partial class PlayerWindow
         }
 
         if (youtubePlayer == null) return;
-        if (command == "play" || (command == "playpause" && (youtubePlayer.Current == null || !youtubePlayer.Current.Playing)))
-        {
-            if (WindowState == WindowState.Minimized || !IsVisible) Open();
-            youtubeDock.UpdateLayout();
-            UpdateYouTubeVisibility();
-        }
         youtubePlayer.Command(command, value);
+    }
+
+    void OpenYouTubeBrowse(string browseId, string title, YouTubeCatalogKind kind)
+    {
+        youtubeStayLocal = false;
+        ClearYouTubeCatalog();
+        youtubeCatalog = new CatalogView { Entry = new YouTubeCatalogItem(kind, browseId, title, "", ""), Query = "" };
+        if (view != "ytm") Go("ytm");
+        else page.ScrollToTop();
+        LoadYouTubeCatalog(false);
+    }
+
+    async void LoginYouTubeGoogle()
+    {
+        var win = new Window
+        {
+            Title = "Вход в аккаунт Google",
+            Width = 460, Height = 640,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.FromRgb(0x14, 0x16, 0x1C))
+        };
+        var host = new Grid();
+        var web = new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.FromArgb(20, 22, 28) };
+        var splash = new Grid { Background = new SolidColorBrush(Color.FromRgb(0x14, 0x16, 0x1C)), Visibility = Visibility.Collapsed };
+        splash.Children.Add(Centered(Ui.Label("Подключаю аккаунт Google…", 15, Ui.White, FontWeights.SemiBold, Ui.Text)));
+        host.Children.Add(web);
+        host.Children.Add(splash);
+        win.Content = host;
+        bool done = false;
+        win.Closed += (s, e) => { try { web.Dispose(); } catch { } };
+        win.Show();
+        try
+        {
+            var env = await EmbeddedYouTube.GetEnvironmentAsync();
+            if (!win.IsVisible) return;
+            await web.EnsureCoreWebView2Async(env);
+            if (!win.IsVisible) return;
+            var core = web.CoreWebView2;
+            core.Settings.IsStatusBarEnabled = false;
+            core.NavigationStarting += (s, e) =>
+            {
+                if (e.Uri != null && e.Uri.StartsWith("https://music.youtube.com", StringComparison.OrdinalIgnoreCase))
+                    splash.Visibility = Visibility.Visible;
+            };
+            core.NavigationCompleted += async (s, e) =>
+            {
+                if (done) return;
+                string url = core.Source ?? "";
+                if (!url.StartsWith("https://music.youtube.com", StringComparison.OrdinalIgnoreCase)) return;
+                // после входа куки могут появиться на мгновение позже самой страницы — пробуем несколько раз
+                for (int i = 0; i < 6 && !done; i++)
+                {
+                    if (await EmbeddedYouTube.SyncCookiesAsync(core))
+                    {
+                        done = true;
+                        youtubeStayLocal = false;
+                        Toast("Аккаунт Google подключён", true);
+                        win.Close();
+                        OpenYouTubeBrowse("FEmusic_liked_videos", "Понравившиеся", YouTubeCatalogKind.Playlist);
+                        return;
+                    }
+                    await Task.Delay(500);
+                }
+                splash.Visibility = Visibility.Collapsed;
+            };
+            core.Navigate("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/");
+        }
+        catch (Exception ex)
+        {
+            Station.Log("YouTube: вход Google — " + ex.GetType().Name + ": " + ex.Message);
+            Toast("Не удалось открыть окно входа Google", false);
+            try { win.Close(); } catch { }
+        }
+    }
+
+    async void LogoutYouTubeGoogle()
+    {
+        YouTubeCatalog.SetAuth("", "");
+        youtubeStayLocal = false;
+        ClearYouTubeCatalog();
+        try
+        {
+            if (youtubePlayer != null && youtubePlayer.View.CoreWebView2 != null)
+                youtubePlayer.View.CoreWebView2.CookieManager.DeleteAllCookies();
+            else
+            {
+                var env = await EmbeddedYouTube.GetEnvironmentAsync();
+                var tmp = new WebView2CompositionControl();
+                await tmp.EnsureCoreWebView2Async(env);
+                tmp.CoreWebView2.CookieManager.DeleteAllCookies();
+                tmp.Dispose();
+            }
+        }
+        catch { }
+        Toast("Вышли из аккаунта Google", true);
+        if (view == "ytm") Go("ytm");
     }
 }

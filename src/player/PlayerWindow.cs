@@ -122,6 +122,9 @@ sealed class RoundPlay : Border
             playing = value;
             tri.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             bars.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            DoubleAnimation a = new DoubleAnimation(0.84, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new QuadraticEase() };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
         }
     }
 
@@ -265,7 +268,7 @@ sealed partial class PlayerWindow : Window
     const string QueueGlyph = "", FolderGlyph = "", ListGlyph = "", WaveGlyph = "", AddGlyph = "",
         UserGlyph = "", SearchGlyph = "", ShuffleGlyph = "", RepeatGlyph = "", RepeatOneGlyph = "",
         AgainGlyph = "", GearGlyph = "", CloseGlyph = "", PaneGlyph = "", LinkGlyph = "",
-        CheckGlyph = "", ClockGlyph = "", DownloadGlyph = "";
+        CheckGlyph = "", ClockGlyph = "", DownloadGlyph = "", VideoGlyph = "";
     const double PaneWidth = 316, BarHeight = 104;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ResonancePlayer";
 
@@ -291,8 +294,8 @@ sealed partial class PlayerWindow : Window
     Grid searchBox, npArt;
     TextBlock barTitle, barArtist, tCur, tDur, sourceName;
     TextBlock npTitle, npArtist, whereName, whereNote, stationText, nextTitle, nextArtist;
-    IconButton shuffle, prev, next, repeat, barLike, barDislike, paneButton, queueButton, sourceButton, volButton, npLike, npDislike;
-    RoundPlay play, topPlay;
+    IconButton shuffle, prev, next, repeat, barLike, barDislike, paneButton, queueButton, sourceButton, volButton, npLike, npDislike, youtubeClipButton;
+    RoundPlay play, topPlay, headPlayButton;
     SeekBar seek, loud;
     Image npGlow;
     DropShadowEffect headGlow, barGlow;   // свечение плиток и обложки, как у виджета
@@ -309,7 +312,7 @@ sealed partial class PlayerWindow : Window
     bool ymLoading, ymFailed, listLoading, listFailed, logged, instant, topShown;
     double topBackTarget = -1;
     int ticket;
-    string barCover = "", headCover = "", footKey = "", stationKey = "", nextKey = "";
+    string barCover = "", headCover = "", footKey = "", stationKey = "", nextKey = "", activeSourceView = "", activeWaveId = "";
     Action headPlay;                          // большая кнопка «играть» в шапке раздела
     Popup menu;
     Func<Snapshot> snapper;
@@ -625,7 +628,7 @@ sealed partial class PlayerWindow : Window
 
         Section("Плейлисты", () => NewList(null));
         foreach (LocalList l in Library.Lists)
-            LibRow("pl:" + l.Name, Tile(ListGlyph, Color.FromRgb(0x8E, 0x5B, 0xD6), Color.FromRgb(0x3A, 0x22, 0x63), null), l.Name, "Плейлист · " + Count(l.Files.Count));
+            LibRow("pl:" + l.Name, Tile(ListGlyph, Color.FromRgb(0x8E, 0x5B, 0xD6), Color.FromRgb(0x3A, 0x22, 0x63), null), l.Name, Count(l.Files.Count));
         if (Library.Lists.Count == 0) Hint("Свои плейлисты — кнопка «+» или правый клик по треку");
 
         Section("Яндекс Музыка", null);
@@ -634,9 +637,9 @@ sealed partial class PlayerWindow : Window
             LibRow("ym:wave", Tile(WaveGlyph, Color.FromRgb(0xF2, 0xB1, 0x2C), Color.FromRgb(0x8A, 0x4A, 0x08), null), "Моя волна", "Поток под ваш вкус");
             List<Song> mine;
             LibRow("ym:3", Tile(Ui.HeartFill, Color.FromRgb(0xE5, 0x4B, 0x6A), Color.FromRgb(0x6E, 0x16, 0x2C), null), "Мне нравится",
-                ymSongs.TryGetValue("3", out mine) ? "Плейлист · " + Count(mine.Count) : "Плейлист");
+                ymSongs.TryGetValue("3", out mine) ? Count(mine.Count) : "");
             foreach (YmList l in ym)
-                LibRow("ym:" + l.Kind, Tile(ListGlyph, Color.FromRgb(0xB8, 0x8A, 0x1E), Color.FromRgb(0x45, 0x30, 0x0A), l.Cover), l.Title, "Плейлист · " + Count(l.Count));
+                LibRow("ym:" + l.Kind, Tile(ListGlyph, Color.FromRgb(0xB8, 0x8A, 0x1E), Color.FromRgb(0x45, 0x30, 0x0A), l.Cover), l.Title, Count(l.Count));
             if (ymLoading) Hint("Загружаю плейлисты…");
             if (ymFailed) Act(AgainGlyph, "Загрузить ещё раз", LoadYmLists);
         }
@@ -1274,8 +1277,6 @@ sealed partial class PlayerWindow : Window
         Grid left = new Grid { VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent };
         left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         left.ColumnDefinitions.Add(new ColumnDefinition { Width = Star(1) });
-        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        left.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid cover = new Grid { Width = 58, Height = 58, Cursor = Cursors.Hand };
         barGlow = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 0, Opacity = 0, Color = Calm };
         cover.Effect = barGlow;
@@ -1294,38 +1295,40 @@ sealed partial class PlayerWindow : Window
         names.Children.Add(barArtist);
         Grid.SetColumn(names, 1);
         left.Children.Add(names);
-        barDislike = new IconButton(Ui.Dislike, 34, 14, false);
-        barLike = new IconButton(Ui.Heart, 34, 15, false);
-        Ui.Tip(barDislike, "Не нравится — сразу следующий трек");
-        Ui.Tip(barLike, "Мне нравится");
-        barDislike.Click += () => Rate(false);
-        barLike.Click += () => Rate(true);
-        Grid.SetColumn(barDislike, 2);
-        Grid.SetColumn(barLike, 3);
-        left.Children.Add(barDislike);
-        left.Children.Add(barLike);
         left.MouseRightButtonUp += (s, e) => { e.Handled = true; TrackMenu(left); };
         bar.Children.Add(left);
 
         StackPanel center = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 16, 0), MaxWidth = 720 };
         StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         shuffle = new IconButton(ShuffleGlyph, 34, 14, false);
+        barDislike = new IconButton(Ui.Dislike, 34, 14, false);
         prev = new IconButton(Ui.Prev, 36, 15, false);
         play = new RoundPlay(38, Brushes.White, Ink);
         next = new IconButton(Ui.Next, 36, 15, false);
+        barLike = new IconButton(Ui.Heart, 34, 15, false);
         repeat = new IconButton(RepeatGlyph, 34, 14, false);
-        prev.Margin = new Thickness(10, 0, 0, 0);
-        play.Margin = new Thickness(14, 0, 14, 0);
-        next.Margin = new Thickness(0, 0, 10, 0);
+        barDislike.Margin = new Thickness(0, 0, 6, 0);
+        shuffle.Margin = new Thickness(0, 0, 4, 0);
+        prev.Margin = new Thickness(4, 0, 0, 0);
+        play.Margin = new Thickness(12, 0, 12, 0);
+        next.Margin = new Thickness(0, 0, 4, 0);
+        repeat.Margin = new Thickness(4, 0, 0, 0);
+        barLike.Margin = new Thickness(6, 0, 0, 0);
         Ui.Tip(shuffle, "Вперемешку");
+        Ui.Tip(barDislike, "Не нравится — сразу следующий трек");
+        Ui.Tip(barLike, "Мне нравится");
         Ui.Tip(repeat, "Повтор: нет, всё по кругу, один трек");
         Ui.Tip(prev, "Предыдущий (Ctrl + ←)");
         Ui.Tip(next, "Следующий (Ctrl + →)");
+        barDislike.Click += () => Rate(false);
+        barLike.Click += () => Rate(true);
+        buttons.Children.Add(barDislike);
         buttons.Children.Add(shuffle);
         buttons.Children.Add(prev);
         buttons.Children.Add(play);
         buttons.Children.Add(next);
         buttons.Children.Add(repeat);
+        buttons.Children.Add(barLike);
         center.Children.Add(buttons);
         Grid row = new Grid { Margin = new Thickness(0, 6, 0, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
@@ -1350,7 +1353,11 @@ sealed partial class PlayerWindow : Window
         bar.Children.Add(center);
 
         StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        lyricsButton = new IconButton(MicGlyph, 34, 15, false);
+        youtubeClipButton = new IconButton(VideoGlyph, 34, 15, false) { Visibility = Visibility.Collapsed };
+        Ui.Tip(youtubeClipButton, "Показать или скрыть клип");
+        youtubeClipButton.Click += () => SetYouTubeClipExpanded(!youtubeClipExpanded);
+        lyricsButton = new IconButton("", 34, 15, false);
+        lyricsButton.SetVector("M 3,1 L 12,1 A 2,2 0 0 1 14,3 L 14,12 A 2,2 0 0 1 12,14 L 3,14 A 2,2 0 0 1 1,12 L 1,3 A 2,2 0 0 1 3,1 Z M 4.5,4.8 L 10.5,4.8 M 7.5,4.8 L 7.5,10.6", 15, 1.2);
         paneButton = new IconButton(PaneGlyph, 34, 15, false);
         queueButton = new IconButton(QueueGlyph, 34, 15, false);
         sleepButton = new IconButton(MoonGlyph, 34, 14, false);
@@ -1376,6 +1383,7 @@ sealed partial class PlayerWindow : Window
         queueButton.Click += () => Go(view == "queue" ? lastView : "queue");
         sourceButton.Click += () => ShowMenu(SourcePage(null), sourceButton, PlacementMode.Top);
         volButton.Click += Mute;
+        right.Children.Add(youtubeClipButton);
         right.Children.Add(lyricsButton);
         right.Children.Add(paneButton);
         right.Children.Add(queueButton);
@@ -1492,7 +1500,7 @@ sealed partial class PlayerWindow : Window
         {
             LocalList l = FindList(view.Substring(3));
             if (l == null) { view = "all"; LoadView(); return; }
-            Head("Плейлист", l.Name, ListGlyph, Color.FromRgb(0x8E, 0x5B, 0xD6), Color.FromRgb(0x3A, 0x22, 0x63));
+            Head("", l.Name, ListGlyph, Color.FromRgb(0x8E, 0x5B, 0xD6), Color.FromRgb(0x3A, 0x22, 0x63));
             songs = Library.SongsOf(l);
         }
         else if (view == "ym:wave")
@@ -1522,6 +1530,7 @@ sealed partial class PlayerWindow : Window
     void Head(string kind, string title, string glyph, Color from, Color to)
     {
         kindText.Text = kind;
+        kindText.Visibility = string.IsNullOrEmpty(kind) ? Visibility.Collapsed : Visibility.Visible;
         heading.Text = title;
         topTitle.Text = title;
         bool compact = view == "search" || (view == "ytm" && youtubeCatalog != null);
@@ -1593,10 +1602,12 @@ sealed partial class PlayerWindow : Window
     {
         actions.Children.Clear();
         headPlay = null;
+        headPlayButton = null;
         if (view == "all" || view == "saved" || view.StartsWith("pl:"))
         {
-            headPlay = () => PlayAll(false);
-            actions.Children.Add(BigPlay(headPlay));
+            headPlay = () => { if (activeSourceView == view && Engine.Current != null) Engine.Toggle(); else PlayAll(false); };
+            headPlayButton = BigPlay(headPlay);
+            actions.Children.Add(headPlayButton);
             IconButton mix = new IconButton(ShuffleGlyph, 46, 20, false);
             mix.GlyphBrush = Ui.Dim;
             Ui.Tip(mix, "Слушать вперемешку");
@@ -1623,9 +1634,9 @@ sealed partial class PlayerWindow : Window
             if (Engine.Current != null)
             {
                 headPlay = () => Engine.Toggle();
-                RoundPlay b = BigPlay(headPlay);
-                b.Playing = Engine.Playing;
-                actions.Children.Add(b);
+                headPlayButton = BigPlay(headPlay);
+                headPlayButton.Playing = Engine.Playing;
+                actions.Children.Add(headPlayButton);
             }
         }
         else if (view == "folders")
@@ -1639,12 +1650,45 @@ sealed partial class PlayerWindow : Window
             actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => SearchYouTube(q)));
             if ((youtubeLibrary ?? (youtubeLibrary = YouTubeLibrary.Load())).Tracks.Count > 0)
                 actions.Children.Add(Pill("Поиск по импорту YouTube", SearchGlyph, false, () => SelectYouTube(false, null, q)));
+            if (Station.LoggedIn && waveGroups != null)
+            {
+                string fq = Fold(q);
+                int added = 0;
+                foreach (WaveGroup g in waveGroups)
+                {
+                    foreach (WaveItem w in g.Items)
+                    {
+                        if (!Fold(w.Title).Contains(fq)) continue;
+                        WaveItem item = w;
+                        actions.Children.Add(Pill("Волна: " + item.Title, WaveGlyph, false, () => PlayWaveTile(item)));
+                        if (++added >= 3) break;
+                    }
+                    if (added >= 3) break;
+                }
+            }
         }
         else if (view.StartsWith("ym:"))
         {
             string kind = view.Substring(3);
-            headPlay = () => OnTarget(kind);
-            actions.Children.Add(BigPlay(headPlay));
+            headPlay = () =>
+            {
+                if (ToSpeaker)
+                {
+                    if (now.HasTrack && now.Source.Length == 0 && (now.Playing || activeSourceView == view))
+                    {
+                        now.Playing = !now.Playing;
+                        if (headPlayButton != null) headPlayButton.Playing = now.Playing;
+                        if (topPlay != null) topPlay.Playing = now.Playing;
+                        Send("playpause", 0);
+                    }
+                    else OnTarget(kind);
+                }
+                else if (kind == "wave" && Engine.Wave.Length > 0 && Engine.Current != null) Engine.Toggle();
+                else if (kind != "wave" && activeSourceView == view && Engine.Current != null) Engine.Toggle();
+                else OnTarget(kind);
+            };
+            headPlayButton = BigPlay(headPlay);
+            actions.Children.Add(headPlayButton);
             /* играет сам плеер; с подключённой колонкой можно выбрать её */
             if (stationConnected)
             {
@@ -1654,6 +1698,9 @@ sealed partial class PlayerWindow : Window
             if (kind != "wave") actions.Children.Add(Pill("Скачать все", DownloadGlyph, false, () => { List<Song> all = new List<Song>(); foreach (SongRow r in rows) all.Add(r.Song); Download(all); }));
         }
         topPlay.Visibility = headPlay != null ? Visibility.Visible : Visibility.Collapsed;
+        bool headOn = IsViewPlaying();
+        if (headPlayButton != null) headPlayButton.Playing = headOn;
+        if (topPlay != null) topPlay.Playing = headOn;
         /* кнопок нет (поиск) — ряд не занимает места, остаётся только отступ до списка */
         bool none = actions.Children.Count == 0;
         actions.MinHeight = none ? 0 : 56;
@@ -1729,6 +1776,7 @@ sealed partial class PlayerWindow : Window
     List<WaveGroup> waveGroups;
     DateTime wavesAt = DateTime.MinValue;
     bool wavesLoading;
+    string waveFilter = "";
     static readonly Dictionary<string, BitmapImage> waveArt = new Dictionary<string, BitmapImage>();
 
     void LoadWaves()
@@ -1756,15 +1804,64 @@ sealed partial class PlayerWindow : Window
         /* список ведёт Яндекс: открыли раздел — и, если он старше получаса, берём свежий */
         if (waveGroups == null || (DateTime.UtcNow - wavesAt).TotalMinutes > 30) LoadWaves();
         if (waveGroups == null) { page.Children.Add(Paragraph(wavesLoading ? "Загружаю волны…" : "Волны не загрузились — откройте раздел ещё раз.")); return page; }
-        foreach (WaveGroup g in waveGroups)
+
+        StackPanel host = new StackPanel();
+        Grid filterRow = new Grid { Width = 360, Height = 38, Margin = new Thickness(0, 4, 0, 10), HorizontalAlignment = HorizontalAlignment.Left };
+        TextBox input = new TextBox { Text = waveFilter, Padding = new Thickness(40, 0, 36, 1) };
+        TextBlock glass = Ui.Label(SearchGlyph, 14, Ui.Dim, FontWeights.Normal, Ui.Icons);
+        glass.Margin = new Thickness(15, 0, 0, 0);
+        glass.VerticalAlignment = VerticalAlignment.Center;
+        glass.HorizontalAlignment = HorizontalAlignment.Left;
+        glass.IsHitTestVisible = false;
+        TextBlock hint = Ui.Label("Найти волну: грустное, рок, бег…", 13.5, Ui.Faint, FontWeights.Normal, Ui.Text);
+        hint.Margin = new Thickness(42, 0, 36, 1);
+        hint.VerticalAlignment = VerticalAlignment.Center;
+        hint.IsHitTestVisible = false;
+        hint.Visibility = waveFilter.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Border clear = new Border
         {
-            TextBlock head = Ui.Label(char.ToUpper(g.Title[0]) + g.Title.Substring(1), 18, Ui.White, FontWeights.Bold, Ui.Display);
-            head.Margin = new Thickness(0, 14, 0, 12);
-            page.Children.Add(head);
-            WrapPanel tiles = new WrapPanel();
-            foreach (WaveItem w in g.Items) tiles.Children.Add(WaveTile(w));
-            page.Children.Add(tiles);
-        }
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.Transparent, Cursor = Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 6, 0),
+            Visibility = waveFilter.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
+            Child = Centered(Ui.Label(CloseGlyph, 10, Ui.Dim, FontWeights.Normal, Ui.Icons))
+        };
+        clear.MouseLeftButtonUp += (s, e) => { e.Handled = true; input.Text = ""; input.Focus(); };
+        filterRow.Children.Add(input);
+        filterRow.Children.Add(glass);
+        filterRow.Children.Add(hint);
+        filterRow.Children.Add(clear);
+        page.Children.Add(filterRow);
+        page.Children.Add(host);
+
+        Action fill = () =>
+        {
+            host.Children.Clear();
+            string q = Fold(waveFilter.Trim());
+            int shown = 0;
+            foreach (WaveGroup g in waveGroups)
+            {
+                bool groupMatch = q.Length > 0 && Fold(g.Title).Contains(q);
+                var items = new List<WaveItem>();
+                foreach (WaveItem w in g.Items)
+                    if (q.Length == 0 || groupMatch || Fold(w.Title).Contains(q)) items.Add(w);
+                if (items.Count == 0) continue;
+                TextBlock head = Ui.Label(char.ToUpper(g.Title[0]) + g.Title.Substring(1), 18, Ui.White, FontWeights.Bold, Ui.Display);
+                head.Margin = new Thickness(0, 14, 0, 12);
+                host.Children.Add(head);
+                WrapPanel tiles = new WrapPanel();
+                foreach (WaveItem w in items) { tiles.Children.Add(WaveTile(w)); shown++; }
+                host.Children.Add(tiles);
+            }
+            if (shown == 0) host.Children.Add(Paragraph("Подходящих волн не нашлось. Попробуйте другое слово."));
+        };
+        input.TextChanged += (s, e) =>
+        {
+            waveFilter = input.Text;
+            hint.Visibility = waveFilter.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            clear.Visibility = waveFilter.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            fill();
+        };
+        fill();
         return page;
     }
 
@@ -1772,7 +1869,7 @@ sealed partial class PlayerWindow : Window
     {
         Color c = Color.FromRgb(0x3A, 0x3D, 0x4A);
         try { c = (Color)ColorConverter.ConvertFromString(w.Color); } catch { }
-        bool on = Engine.Wave == w.Id;
+        bool on = ToSpeaker ? (activeWaveId == w.Id && now.HasTrack && now.Source.Length == 0) : Engine.Wave == w.Id;
         StackPanel p = new StackPanel { Width = 128, Margin = new Thickness(0, 0, 14, 16), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         Grid art = new Grid { Width = 128, Height = 128 };
         art.Children.Add(new Border { CornerRadius = new CornerRadius(20), Background = new SolidColorBrush(c) });
@@ -1812,6 +1909,8 @@ sealed partial class PlayerWindow : Window
 
     void PlayWaveTile(WaveItem w)
     {
+        if (ToSpeaker && activeWaveId == w.Id && now.HasTrack && now.Source.Length == 0) { Send("playpause", 0); return; }
+        if (!ToSpeaker && Engine.Wave == w.Id && Engine.Current != null) { Engine.Toggle(); return; }
         PlayWave(w.Id, w.Title, null, ToSpeaker);
     }
 
@@ -1844,6 +1943,7 @@ sealed partial class PlayerWindow : Window
     void LoadYmLists()
     {
         if (!Station.LoggedIn || ymLoading) return;
+        if (waveGroups == null) LoadWaves();
         ymLoading = true;
         ymFailed = false;
         Task.Run(() =>
@@ -1869,7 +1969,7 @@ sealed partial class PlayerWindow : Window
     {
         YmList l = FindYm(kind);
         bool likes = kind == "3";
-        Head("Плейлист · Яндекс Музыка", likes ? "Мне нравится" : l != null ? l.Title : "Плейлист", likes ? Ui.HeartFill : ListGlyph,
+        Head("Яндекс Музыка", likes ? "Мне нравится" : l != null ? l.Title : "Яндекс Музыка", likes ? Ui.HeartFill : ListGlyph,
             likes ? Color.FromRgb(0xE5, 0x4B, 0x6A) : Color.FromRgb(0xB8, 0x8A, 0x1E), likes ? Color.FromRgb(0x6E, 0x16, 0x2C) : Color.FromRgb(0x45, 0x30, 0x0A));
         if (l != null) HeadCover(l.Cover);
         List<Song> cached;
@@ -1915,6 +2015,8 @@ sealed partial class PlayerWindow : Window
     void OnSpeaker(string kind)
     {
         if (kind == "wave") { PlayWave(Quick.PersonalWave, null, null, true); return; }
+        activeSourceView = "ym:" + kind;
+        activeWaveId = "";
         PauseOwn();
         Run(() => Station.YmPlay("playlist", kind), "Включаю на Станции", true);
     }
@@ -1923,9 +2025,13 @@ sealed partial class PlayerWindow : Window
     {
         string name = id == Quick.PersonalWave ? "«Мою волну»" :
             (id.StartsWith("track:", StringComparison.Ordinal) ? "волну по треку «" : "волну «") + title + "»";
+        activeSourceView = "ym:wave";
+        activeWaveId = id;
         if (speaker)
         {
             Run(() => Station.PlayWave(id, title, artist), "Включаю " + name + " на Станции", true, PauseOwn);
+            if (view == "ym:wave")
+                Dispatcher.BeginInvoke(new Action(() => { if (view == "ym:wave") KeepPage(LoadView); }), DispatcherPriority.Background);
             return;
         }
         if (!EnsureYmHere()) return;
@@ -1938,6 +2044,8 @@ sealed partial class PlayerWindow : Window
     void PlayYm(Song s)
     {
         if (!s.Available) { Toast("Этот трек в Яндекс Музыке сейчас недоступен", false); return; }
+        activeSourceView = view;
+        activeWaveId = "";
         if (ToSpeaker) { PauseOwn(); Run(() => Station.YmPlay("track", s.Id), "Включаю на Станции: " + s.Title, true); return; }
         if (!EnsureYmHere()) return;
         List<Song> here = Playable();
@@ -2074,6 +2182,8 @@ sealed partial class PlayerWindow : Window
             playable = library;
         }
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
+        activeSourceView = view;
+        activeWaveId = "";
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, mixed ? random.Next(playable.Count) : 0);
     }
@@ -2098,6 +2208,8 @@ sealed partial class PlayerWindow : Window
         if (!s.Local) { PlayYm(s); return; }
         if (!s.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(s.Location), false); return; }
         List<Song> playable = Playable();
+        activeSourceView = view;
+        activeWaveId = "";
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
         Engine.Play(playable, Math.Max(0, playable.IndexOf(s)));
     }
@@ -2815,12 +2927,29 @@ sealed partial class PlayerWindow : Window
         Mark();
     }
 
+    bool IsViewPlaying()
+    {
+        if (!now.HasTrack || !now.Playing) return false;
+        if (ToSpeaker && now.Source.Length == 0)
+        {
+            if (view == "ym:wave") return true;
+            return activeSourceView == view;
+        }
+        if (now.Source != Engine.Id) return false;
+        if (view == "queue") return true;
+        if (view == "ym:wave") return Engine.Wave.Length > 0 && Engine.Playing;
+        return activeSourceView == view;
+    }
+
     void ShowBar(Snapshot s)
     {
         bool track = s.HasTrack;
         barTitle.Text = track ? s.Title : "Ничего не играет";
         barArtist.Text = track ? s.Artist : Idle(s);
         play.Playing = track && s.Playing;
+        bool headOn = track && s.Playing && IsViewPlaying();
+        if (headPlayButton != null) headPlayButton.Playing = headOn;
+        if (topPlay != null) topPlay.Playing = headOn;
         double d = track ? s.Duration : 0, p = track ? Math.Max(0, d > 0 ? Math.Min(s.Progress, d) : s.Progress) : 0;
         if (!seek.Dragging) { seek.Set(d > 0 ? p / d : 0); tCur.Text = Clock(p); }
         tDur.Text = Clock(d);

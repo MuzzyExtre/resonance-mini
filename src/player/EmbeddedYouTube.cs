@@ -35,11 +35,67 @@ sealed class EmbeddedYouTube : IDisposable
         View = new WebView2CompositionControl { MinWidth = 200, MinHeight = 200, DefaultBackgroundColor = System.Drawing.Color.FromArgb(17, 17, 17) };
     }
 
+    public static string DataFolder { get { return Path.Combine(Library.Home ?? Station.Dir, "youtube-webview"); } }
+    static readonly object envLock = new object();
+    static bool loaderConfigured;
+    static Task<CoreWebView2Environment> envTask;
+
+    public static async Task<CoreWebView2Environment> GetEnvironmentAsync()
+    {
+        Task<CoreWebView2Environment> task;
+        lock (envLock)
+        {
+            if (!loaderConfigured)
+            {
+                CoreWebView2Environment.SetLoaderDllFolderPath(EmbeddedWebRuntime.LoaderFolder());
+                loaderConfigured = true;
+            }
+            if (envTask == null || envTask.IsFaulted || envTask.IsCanceled)
+            {
+                // В свёрнутом или скрытом окне Chromium иначе душит вкладку: звук обрывается вместе с клипом.
+                var options = new CoreWebView2EnvironmentOptions(
+                    "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling " +
+                    "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding " +
+                    "--disable-background-media-suspend --disable-features=CalculateNativeWinOcclusion");
+                envTask = CoreWebView2Environment.CreateAsync(null, DataFolder, options);
+            }
+            task = envTask;
+        }
+        return await task;
+    }
+
+    public static async Task<bool> SyncCookiesAsync(CoreWebView2 core)
+    {
+        if (core == null) return false;
+        try
+        {
+            // SAPISID обычно лежит на .youtube.com, но при входе через Google может быть только на .google.com.
+            string[] urls = { "https://music.youtube.com", "https://www.youtube.com", "https://www.google.com" };
+            var parts = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            string sapisid = "", sapisid3p = "";
+            foreach (string url in urls)
+            {
+                var cookies = await core.CookieManager.GetCookiesAsync(url);
+                if (cookies == null) continue;
+                foreach (var c in cookies)
+                {
+                    if (seen.Add(c.Name)) parts.Add(c.Name + "=" + c.Value);
+                    if (c.Name == "SAPISID" && sapisid.Length == 0) sapisid = c.Value;
+                    else if (c.Name == "__Secure-3PAPISID" && sapisid3p.Length == 0) sapisid3p = c.Value;
+                }
+            }
+            if (sapisid.Length == 0) sapisid = sapisid3p;
+            if (sapisid.Length == 0 || parts.Count == 0) return false;
+            YouTubeCatalog.SetAuth(string.Join("; ", parts), sapisid);
+            return true;
+        }
+        catch { return false; }
+    }
+
     public async Task Initialize()
     {
-        CoreWebView2Environment.SetLoaderDllFolderPath(EmbeddedWebRuntime.LoaderFolder());
-        string dataFolder = Path.Combine(Library.Home ?? Station.Dir, "youtube-webview");
-        var environment = await CoreWebView2Environment.CreateAsync(null, dataFolder);
+        var environment = await GetEnvironmentAsync();
         if (disposed) return;
         await View.EnsureCoreWebView2Async(environment);
         if (disposed) return;
@@ -148,6 +204,7 @@ sealed class EmbeddedYouTube : IDisposable
                 PublishVisibility();
                 if (pending != null) Send(pending);
                 loaded.TrySetResult(true);
+                var syncTask = SyncCookiesAsync(View.CoreWebView2);
                 break;
             case "state":
                 if (Equals(Value(data, "key"), key)) UpdateState(data);
@@ -192,7 +249,7 @@ sealed class EmbeddedYouTube : IDisposable
         };
         if (active && !wasPlaying) { status(""); playing(); }
         wasPlaying = active;
-        if (visible && Flag(data, "ended") && queueIndex + 1 < queue.Count) Step(1);
+        if (Flag(data, "ended") && queueIndex + 1 < queue.Count) Step(1);
     }
 
     static object Value(Dictionary<string, object> data, string key)

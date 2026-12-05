@@ -614,22 +614,7 @@ static partial class Station
         lock (sync) if (phase != "connected") return "Колонка не подключена";
         if (!IsWave(id)) return "Не удалось определить волну";
 
-        // Станция разбирает запрос как голосовую команду Алисе.
-        string text = "Включи мою волну";
-        if (id != Quick.PersonalWave)
-        {
-            string name = Regex.Replace(title ?? "", @"[\s«»""]+", " ").Trim();
-            if (name.Length == 0) return "У волны нет названия для Станции";
-            if (id.StartsWith("track:", StringComparison.Ordinal))
-            {
-                text += " по треку «" + name + "»";
-                string performer = Regex.Replace(artist ?? "", @"[\s«»""]+", " ").Trim();
-                if (performer.Length > 0) text += " исполнитель «" + performer + "»";
-            }
-            else text += " «" + name + "»";
-        }
-
-        var payload = new Dictionary<string, object> { { "command", "sendText" }, { "text", text } };
+        var payload = new Dictionary<string, object> { { "command", "playMusic" }, { "type", "radio" }, { "id", id } };
         if (!Send(payload)) return "Колонка не ответила";
         Report("волна на колонку: " + id);
         return null;

@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -38,14 +39,69 @@ sealed class YouTubeCatalogPage
 
 static class YouTubeCatalog
 {
-    // Публичный каталог сайта. Запрос идёт без учётной записи, cookies и ключа пользователя.
     const string Site = "https://music.youtube.com";
     const int MaxResponse = 6 * 1024 * 1024;
+    static readonly byte[] AuthEntropy = Encoding.ASCII.GetBytes("ResonanceMini.YouTubeAuth.v1");
+    static volatile string authCookie = "", authSapisid = "";
     static readonly HttpClient Client = new HttpClient(new HttpClientHandler
     {
         UseCookies = false, AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.Deflate | DecompressionMethods.GZip
     });
+
+    public static bool SignedIn { get { return authSapisid.Length > 0 && authCookie.Length > 0; } }
+
+    static string AuthPath { get { return Path.Combine(Library.Home ?? Station.Dir, "youtube-auth.dat"); } }
+
+    public static void LoadAuth()
+    {
+        try
+        {
+            if (!File.Exists(AuthPath)) return;
+            byte[] raw = ProtectedData.Unprotect(File.ReadAllBytes(AuthPath), AuthEntropy, DataProtectionScope.CurrentUser);
+            string[] parts = Encoding.UTF8.GetString(raw).Split(new[] { '\n' }, 2);
+            if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0)
+            {
+                authSapisid = parts[0];
+                authCookie = parts[1];
+            }
+        }
+        catch { }
+    }
+
+    public static void SetAuth(string cookie, string sapisid)
+    {
+        authCookie = cookie ?? "";
+        authSapisid = sapisid ?? "";
+        try
+        {
+            if (SignedIn)
+            {
+                byte[] raw = ProtectedData.Protect(Encoding.UTF8.GetBytes(authSapisid + "\n" + authCookie), AuthEntropy, DataProtectionScope.CurrentUser);
+                File.WriteAllBytes(AuthPath, raw);
+            }
+            else if (File.Exists(AuthPath)) File.Delete(AuthPath);
+        }
+        catch { }
+    }
+
+    static string SapisidHash(string sapisid)
+    {
+        long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        string hash = Sha1Hex(ts + " " + sapisid + " " + Site);
+        return "SAPISIDHASH " + ts + "_" + hash;
+    }
+
+    static string Sha1Hex(string input)
+    {
+        using (var sha1 = SHA1.Create())
+        {
+            byte[] hash = sha1.ComputeHash(Encoding.UTF8.GetBytes(input));
+            var sb = new StringBuilder(hash.Length * 2);
+            foreach (byte b in hash) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+    }
 
     public static async Task<YouTubeCatalogPage> Search(string query, CancellationToken token)
     {
@@ -96,7 +152,15 @@ static class YouTubeCatalog
         {
             deadline.CancelAfter(12000);
             request.Headers.Add("Origin", Site);
-            request.Headers.TryAddWithoutValidation("User-Agent", "Resonance Mini (Windows)");
+            request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            string cookie = authCookie, sapisid = authSapisid;
+            if (cookie.Length > 0 && sapisid.Length > 0)
+            {
+                request.Headers.TryAddWithoutValidation("Cookie", cookie);
+                request.Headers.TryAddWithoutValidation("Authorization", SapisidHash(sapisid));
+                request.Headers.TryAddWithoutValidation("X-Origin", Site);
+                request.Headers.TryAddWithoutValidation("X-Goog-AuthUser", "0");
+            }
             request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
             using (HttpResponseMessage reply = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false))
             {
