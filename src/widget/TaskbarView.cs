@@ -121,9 +121,9 @@ sealed partial class MiniWindow
     // раз в 400 мс: стоим на панели или, пока что-то на весь экран, показываемся обычным виджетом
     void WatchBar()
     {
-        if (settingsPanel != null || (!taskbar && !suspended) || changing) return;
+        if ((!taskbar && !suspended) || changing) return;
         TaskPanel p = Chosen(Panels());
-        if (p != null && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
+        if (p != null && !SettingsOpen && !(menu != null && menu.IsOpen) && Mouse.LeftButton != MouseButtonState.Pressed)
         {
             bool full = FullScreen(p.Monitor);
             /* несколько раз подряд — чтобы не дёргаться, пока приложение разворачивается и расставляет окна */
@@ -434,7 +434,7 @@ sealed partial class MiniWindow
     /* следим за панелью задач: сменили разрешение, тему, значков у часов стало больше, кто-то на весь экран */
     void PlaceBar(bool resizing = false)
     {
-        if (settingsPanel != null || !taskbar || !barDocked || hwnd == IntPtr.Zero || (!resizing && Mouse.LeftButton == MouseButtonState.Pressed)) return;
+        if (!taskbar || !barDocked || hwnd == IntPtr.Zero || (!resizing && Mouse.LeftButton == MouseButtonState.Pressed)) return;
         TaskPanel p = resizePanel ?? Chosen(Panels());
         if (p == null) return;
         barLight = LightTaskbar();

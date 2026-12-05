@@ -316,8 +316,7 @@ sealed partial class PlayerWindow : Window
     string stationSourceView = "", stationWaveId = "";
     Action headPlay;                          // большая кнопка «играть» в шапке раздела
     Popup menu;
-    Grid settingsOverlay;
-    SettingsPanel settingsPanel;
+    ContextMenu settingsMenu;
     Func<Snapshot> snapper;
     Snapshot now = new Snapshot();            // что сейчас играет, где бы ни играло
     double volume = -1, muteFrom = 0.5;
@@ -770,7 +769,7 @@ sealed partial class PlayerWindow : Window
         IconButton gear = new IconButton(GearGlyph, 34, 15, false);
         gear.GlyphBrush = Ui.Dim;
         Ui.Tip(gear, "Настройки");
-        gear.Click += ShowSettings;
+        gear.Click += () => ShowSettings(gear);
         Grid.SetColumn(gear, 2);
         g.Children.Add(avatar);
         g.Children.Add(t);
@@ -2266,6 +2265,7 @@ sealed partial class PlayerWindow : Window
     // ---------- меню ----------
     void ShowMenu(StackPanel items, UIElement anchor, PlacementMode where)
     {
+        CloseSettings();
         if (menu != null) menu.IsOpen = false;
         menu = new Popup
         {
@@ -2282,38 +2282,18 @@ sealed partial class PlayerWindow : Window
         menu.IsOpen = true;
     }
 
-    void ShowSettings()
+    void ShowSettings(UIElement anchor)
     {
-        if (settingsOverlay != null) return;
+        CloseSettings();
         if (menu != null) menu.IsOpen = false;
-        settingsOverlay = new Grid { Background = Ui.Brush(0x98, 0, 0, 0) };
-        settingsOverlay.MouseLeftButtonUp += (s, e) => { if (ReferenceEquals(e.Source, settingsOverlay)) CloseSettings(); };
-        settingsPanel = new SettingsPanel(CloseSettings)
-        {
-            Width = 420, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(16)
-        };
-        settingsOverlay.Children.Add(settingsPanel);
-        Grid.SetRow(settingsOverlay, 1);
-        Grid.SetRowSpan(settingsOverlay, 2);
-        rootGrid.Children.Add(settingsOverlay);
-        ShowSettingsPage(false);
-        if (IsActive) settingsPanel.Focus();
-    }
-
-    void ShowSettingsPage(bool source)
-    {
-        if (settingsPanel == null) return;
-        settingsPanel.ShowPage(source ? "Где играет" : "Настройки", source ? (Action)(() => ShowSettingsPage(false)) : null);
-        settingsPanel.Body.Child = source ? SourcePage() : SettingsPage();
+        settingsMenu = CascadeMenu.Create(SettingsPage(), anchor, PlacementMode.Top);
+        settingsMenu.IsOpen = true;
     }
 
     void CloseSettings()
     {
-        if (settingsOverlay == null) return;
-        rootGrid.Children.Remove(settingsOverlay);
-        settingsOverlay = null;
-        settingsPanel = null;
+        if (settingsMenu != null) settingsMenu.IsOpen = false;
+        settingsMenu = null;
     }
 
     static Border MenuBox(UIElement items)
@@ -2328,7 +2308,6 @@ sealed partial class PlayerWindow : Window
 
     UIElement Item(string text, Action act, bool closes) { return MenuRow("", text, "", act, closes); }
     UIElement Check(string text, bool on, Action act) { return MenuRow(on ? CheckGlyph : "", text, "", act, true); }
-    UIElement Nav(string text, string value, Action act) { return MenuRow("", text, value + "  ›", act, false); }
 
     UIElement MenuRow(string glyph, string text, string value, Action act, bool closes, FrameworkElement picture = null)
     {
@@ -2355,16 +2334,18 @@ sealed partial class PlayerWindow : Window
         Border b = new Border { Child = g, CornerRadius = new CornerRadius(8), Background = bg, Cursor = Cursors.Hand };
         b.MouseEnter += (x, e) => Ui.Tint(bg, Color.FromArgb(0x1A, 255, 255, 255), 80);
         b.MouseLeave += (x, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 120);
-        b.MouseLeftButtonUp += (x, e) =>
+        Action invoke = () =>
         {
-            e.Handled = true;
             if (closes)
             {
                 if (menu != null) menu.IsOpen = false;
-                if (settingsPanel != null && settingsPanel.IsAncestorOf(b)) CloseSettings();
+                CloseSettings();
             }
             act();
         };
+        b.Tag = invoke;
+        System.Windows.Automation.AutomationProperties.SetName(b, text);
+        b.MouseLeftButtonUp += (x, e) => { e.Handled = true; invoke(); };
         return b;
     }
 
@@ -2436,16 +2417,37 @@ sealed partial class PlayerWindow : Window
 
     StackPanel SettingsPage()
     {
-        StackPanel items = new StackPanel { MinWidth = 300 };
-        items.Children.Add(Nav("Где играет", SourceLabel(), () => ShowSettingsPage(true)));
+        StackPanel items = new StackPanel();
+        items.Children.Add(CascadeMenu.Branch("Где играет", SourceLabel(), SourcePage, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Общие настройки", "", GeneralSettings, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Аккаунт Яндекса", "", AccountSettings, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Обновления", Updater.Current.ToString(), UpdateSettings, inset: 30));
         items.Children.Add(Rule());
+        items.Children.Add(Item("Выйти из плеера", () => { if (Quit != null) Quit(); }, true));
+        return items;
+    }
+
+    StackPanel GeneralSettings()
+    {
+        var items = new StackPanel();
         bool auto = Autostart;
-        items.Children.Add(MenuRow(auto ? CheckGlyph : "", "Запускать вместе с Windows (в трее)", "", () => { Autostart = !auto; ShowSettingsPage(false); }, false));
-        items.Children.Add(MenuRow(Library.AutoUpdate ? CheckGlyph : "", "Обновлять автоматически", "", () => { Library.AutoUpdate = !Library.AutoUpdate; Library.Save(); ShowSettingsPage(false); }, false));
+        items.Children.Add(Check("Запускать вместе с Windows (в трее)", auto, () => Autostart = !auto));
         if (Station.LoggedIn) items.Children.Add(Check("Играть Яндекс Музыку в плеере (неофициально)", Library.YmHere, ToggleYmHere));
-        items.Children.Add(Item("Проверить обновления (версия " + Updater.Current + ")", () => { if (CheckUpdates != null) CheckUpdates(); }, true));
+        return items;
+    }
+
+    StackPanel UpdateSettings()
+    {
+        var items = new StackPanel();
+        items.Children.Add(Check("Обновлять автоматически", Library.AutoUpdate, () => { Library.AutoUpdate = !Library.AutoUpdate; Library.Save(); }));
+        items.Children.Add(Item("Проверить обновления", () => { if (CheckUpdates != null) CheckUpdates(); }, true));
         items.Children.Add(Item("Что нового в версиях", () => Updater.ShowChanges(null), true));
-        items.Children.Add(Rule());
+        return items;
+    }
+
+    StackPanel AccountSettings()
+    {
+        var items = new StackPanel();
         if (Station.LoggedIn)
         {
             string login = Station.Login;
@@ -2453,8 +2455,6 @@ sealed partial class PlayerWindow : Window
             items.Children.Add(Item("Выйти из аккаунта Яндекса", SignOut, true));
         }
         else items.Children.Add(Item("Войти в Яндекс…", () => Go("login"), true));
-        items.Children.Add(Rule());
-        items.Children.Add(Item("Выйти из плеера", () => { if (Quit != null) Quit(); }, true));
         return items;
     }
 
@@ -3204,7 +3204,6 @@ sealed partial class PlayerWindow : Window
 
     void Keys(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && settingsOverlay != null) { CloseSettings(); e.Handled = true; return; }
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
         else if (e.Key == Key.Escape && typing) { ClearSearch(); list.Focus(); }

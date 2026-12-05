@@ -16,24 +16,9 @@ sealed partial class MiniWindow
     static List<YmList> playlists;
     static DateTime playlistsAt;
     static bool playlistsLoading;
+    readonly List<System.Windows.Controls.MenuItem> playlistMenus = new List<System.Windows.Controls.MenuItem>();
     MusicLink pendingLink;                        // ссылка, для которой выбирают, где играть
     string lastPlace = "";                        // где включали в прошлый раз: player | station
-
-    // название раздела меню для строки «‹ назад»
-    string QuickPage(string page)
-    {
-        if (page == Quick.Wave || page == Quick.Liked) return Quick.Name(page);
-        if (page == "playlists") return "Плейлисты";
-        if (page == "link") return pendingLink != null ? "Ссылка: " + pendingLink.What : "Ссылка";
-        if (page.StartsWith("pl:"))
-        {
-            if (playlists != null) foreach (YmList l in playlists) if (l.Kind == page.Substring(3)) return l.Title;
-            return "Плейлист";
-        }
-        return null;
-    }
-
-    static string BackOf(string page) { return page.StartsWith("pl:") ? "playlists" : ""; }
 
     /* где можно включить: в плеере Resonance и на колонке. Приложение «Яндекс Музыка» — только если плеера
        рядом нет. Одно место — пункт меню включает сразу, несколько — сначала спрашиваем где */
@@ -46,24 +31,35 @@ sealed partial class MiniWindow
         return res;
     }
 
-    void AddQuick(StackPanel items, Border box, Snapshot station)
+    void AddQuick(StackPanel items, Snapshot station)
     {
         List<string> places = Places(station);
         foreach (string w in new[] { Quick.Wave, Quick.Liked })
         {
             string what = w;
-            if (places.Count > 1) items.Children.Add(NavItem(Quick.Name(what), "", () => Fill(box, what)));
+            if (places.Count > 1) items.Children.Add(CascadeMenu.Branch(Quick.Name(what), "", () => MenuPage(what)));
             else items.Children.Add(MenuItem("Включить: " + Quick.Name(what), null, () => PlayAt(places[0], what)));
         }
-        if (Sources.Linked(station)) items.Children.Add(NavItem("Плейлисты", "", () => Fill(box, "playlists")));
+        if (Sources.Linked(station))
+        {
+            System.Windows.Controls.MenuItem branch = null;
+            branch = CascadeMenu.Branch("Плейлисты", "", () =>
+            {
+                var rows = new StackPanel();
+                AddPlaylists(rows, branch);
+                return rows;
+            });
+            items.Children.Add(branch);
+        }
         items.Children.Add(Rule());
     }
 
     // список плейлистов аккаунта; берём в фоне и помним 10 минут
-    void AddPlaylists(StackPanel items, Border box)
+    void AddPlaylists(StackPanel items, System.Windows.Controls.MenuItem branch, bool refresh = true)
     {
-        if (playlists == null || (DateTime.UtcNow - playlistsAt).TotalMinutes > 10)
+        if (refresh && (playlists == null || (DateTime.UtcNow - playlistsAt).TotalMinutes > 10))
         {
+            if (branch != null && !playlistMenus.Contains(branch)) playlistMenus.Add(branch);
             if (!playlistsLoading)
             {
                 playlistsLoading = true;
@@ -75,23 +71,27 @@ sealed partial class MiniWindow
                     {
                         playlistsLoading = false;
                         if (got != null) { playlists = got; playlistsAt = DateTime.UtcNow; }
-                        if (box.IsVisible && box.Tag as string == "playlists") Fill(box, "playlists");
+                        foreach (var opened in playlistMenus)
+                        {
+                            if (!opened.IsSubmenuOpen) continue;
+                            var rows = new StackPanel();
+                            AddPlaylists(rows, opened, false);
+                            CascadeMenu.Fill(opened.Items, rows);
+                        }
+                        playlistMenus.Clear();
                     }));
                 });
             }
-            if (playlists == null) { items.Children.Add(Note(playlistsLoading ? "Загружаю плейлисты…" : "Плейлисты не загрузились")); return; }
         }
+        if (playlists == null) { items.Children.Add(Note(playlistsLoading ? "Загружаю плейлисты…" : "Плейлисты не загрузились")); return; }
         if (playlists.Count == 0) { items.Children.Add(Note("Своих плейлистов нет — только «Мне нравится»")); return; }
-        /* плейлистов бывает много — меню не выше экрана, остальное листается колесом */
-        StackPanel all = new StackPanel();
         foreach (YmList l in playlists)
         {
             string page = "pl:" + l.Kind;
             List<string> places = Places(Station.Snap());
-            if (places.Count > 1) all.Children.Add(NavItem(l.Title, l.Count > 0 ? l.Count.ToString() : "", () => Fill(box, page)));
-            else all.Children.Add(MenuItem(l.Title, null, () => PlayAt(places[0], page)));
+            if (places.Count > 1) items.Children.Add(CascadeMenu.Branch(l.Title, l.Count > 0 ? l.Count.ToString() : "", () => MenuPage(page)));
+            else items.Children.Add(MenuItem(l.Title, null, () => PlayAt(places[0], page)));
         }
-        items.Children.Add(new ScrollViewer { Content = all, MaxHeight = 330, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false });
     }
 
     // для снимка меню: список плейлистов сразу, без ожидания

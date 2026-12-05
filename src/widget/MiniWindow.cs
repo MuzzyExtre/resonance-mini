@@ -117,7 +117,7 @@ sealed partial class MiniWindow : Window
     public Action CheckUpdates;
     public void Notify(string text, bool ok) { Toast(text, ok); }
     // мышь над виджетом или открыто меню — не время перезапускаться
-    public bool InUse { get { return IsMouseOver || settingsPanel != null || (menu != null && menu.IsOpen) || dragEdge != 0; } }
+    public bool InUse { get { return IsMouseOver || SettingsOpen || (menu != null && menu.IsOpen) || dragEdge != 0; } }
     public Action<bool> SetAutostart;
 
     public MiniWindow()
@@ -331,8 +331,8 @@ sealed partial class MiniWindow : Window
         dislike.Click += () => Rate(false);
         share.Click += ShowShare;
         sound.Click += ShowVolume;
-        more.Click += () => ShowSettings("");
-        moreLogin.Click += () => ShowSettings("");
+        more.Click += () => ShowSettings(more);
+        moreLogin.Click += () => ShowSettings(moreLogin);
         openIcon.MouseEnter += (s, e) => openIcon.Foreground = Ui.White;
         openIcon.MouseLeave += (s, e) => openIcon.Foreground = Ui.Faint;
         openIcon.MouseLeftButtonDown += (s, e) => e.Handled = true;
@@ -356,7 +356,7 @@ sealed partial class MiniWindow : Window
             if (docked) Dock(Home);
             if (Moved != null) Moved();
         };
-        card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowSettings(""); };
+        card.MouseRightButtonUp += (s, e) => { e.Handled = true; ShowSettings(null); };
         card.MouseWheel += (s, e) =>
         {
             if (taskbar) Wheel(e.Delta);
@@ -435,9 +435,7 @@ sealed partial class MiniWindow : Window
         KeyDown += (s, e) =>
         {
             bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-            if (e.Key == Key.Escape && settingsPanel != null) CloseSettings();
-            else if (settingsPanel != null) return;
-            else if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
+            if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) Zoom(scale + 0.1);
             else if (ctrl && (e.Key == Key.OemMinus || e.Key == Key.Subtract)) Zoom(scale - 0.1);
             else if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) Zoom(1);
             else if (ctrl && e.Key == Key.V) PlayClipboard();
@@ -532,7 +530,6 @@ sealed partial class MiniWindow : Window
     {
         get
         {
-            if (settingsPanel != null) return settingsHome;
             if (moving.HasValue) return moving.Value;
             if (taskbar && barDocked) return floating;
             return docked ? new Point(Left + CoverX * scale, Top + Pad * scale) : new Point(Left, Top);
@@ -639,7 +636,7 @@ sealed partial class MiniWindow : Window
        Не сворачиваемся, пока открыто меню, нажата кнопка мыши или видна подсказка */
     void FoldWhenAway()
     {
-        bool busy = settingsPanel != null || (menu != null && menu.IsOpen) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None || toastHide.IsEnabled;
+        bool busy = SettingsOpen || (menu != null && menu.IsOpen) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None || toastHide.IsEnabled;
         if (busy || CursorInside()) { away = 0; return; }
         if (++away >= 3) Unfold(false);
     }
@@ -655,7 +652,7 @@ sealed partial class MiniWindow : Window
     /* в правой половине экрана обложка встаёт к правому краю, в левой — к левому */
     void UpdateSide()
     {
-        if (settingsPanel != null || taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
+        if (taskbar || hwnd == IntPtr.Zero || !IsVisible || Left <= -9000 || Top <= -9000 || ActualWidth <= 0) return;
         /* раскрытую панель оверлея тащат — она остаётся под мышью, а обложка и кнопки меняются местами.
            В остальное время сторону оверлея решает Dock */
         if (overlay && !(dragging && open && docked)) return;
@@ -831,7 +828,6 @@ sealed partial class MiniWindow : Window
 
     void ShowState(Snapshot s)
     {
-        if (settingsPanel != null) return;
         bool linking = s.Phase == "unlinked" || s.Phase == "login";
         player.Visibility = linking ? Visibility.Collapsed : Visibility.Visible;
         login.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
@@ -1160,7 +1156,7 @@ sealed partial class MiniWindow : Window
        иначе виджет мог бы закрыть собственное меню или подсказку */
     IntPtr[] OnTop()
     {
-        if (!Topmost || !IsVisible || IsMouseOver || settingsPanel != null || (menu != null && menu.IsOpen)) return new IntPtr[0];
+        if (!Topmost || !IsVisible || IsMouseOver || SettingsOpen || (menu != null && menu.IsOpen)) return new IntPtr[0];
         IntPtr glass = under != null && under.Ok ? new WindowInteropHelper(under).Handle : IntPtr.Zero;
         return new[] { glass, hwnd };
     }
@@ -1183,10 +1179,8 @@ sealed partial class MiniWindow : Window
         if (under == null || !under.Ok || !IsLoaded) return;
         under.Topmost = Topmost;
         Rect whole = new Rect(0, 0, ActualWidth, ActualHeight);
-        bool folding = settingsPanel == null && Folding;
-        Rect part = folding ? new Rect(shown.X * scale, shown.Y * scale, shown.Width * scale, shown.Height * scale) : whole;
-        double corner = settingsPanel != null ? settingsPanel.CornerRadius.TopLeft : (folding ? shownRadius : radius) * scale;
-        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), part, corner);
+        Rect part = Folding ? new Rect(shown.X * scale, shown.Y * scale, shown.Width * scale, shown.Height * scale) : whole;
+        under.Place(new Rect(Left, Top, ActualWidth, ActualHeight), part, (Folding ? shownRadius : radius) * scale);
     }
 
     void Saved() { if (LookChanged != null) LookChanged(); }
@@ -1228,7 +1222,7 @@ sealed partial class MiniWindow : Window
 
     void KeepCorner()
     {
-        if (!anchorPending || settingsPanel != null) return;
+        if (!anchorPending) return;
         anchorPending = false;
         if (anchorRight) Left = anchorX - ActualWidth;
         if (anchorBottom) Top = anchorY - ActualHeight;
@@ -1387,6 +1381,7 @@ sealed partial class MiniWindow : Window
     Popup menu;    // открытое меню — общее или «Поделиться»
     void OpenPopup(Border box, UIElement anchor)
     {
+        CloseSettings();
         if (menu != null) menu.IsOpen = false;
         menu = new Popup
         {
@@ -1396,47 +1391,20 @@ sealed partial class MiniWindow : Window
         menu.IsOpen = true;
     }
 
-    /* меню: главная страница и разделы. Раздел открывается в том же окошке, «‹» возвращает назад */
-    // правый клик по значку в трее — то же меню у курсора
-    public void ShowTrayMenu()
-    {
-        if (menu != null) menu.IsOpen = false;
-        menu = new Popup { Child = BuildMenu(""), AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade, Placement = PlacementMode.MousePoint };
-        Popup opened = menu;
-        opened.Opened += (s, e) =>
-        {
-            /* без этого меню из трея не закроется по щелчку мимо него */
-            HwndSource source = PresentationSource.FromVisual(opened.Child) as HwndSource;
-            if (source != null) SetForegroundWindow(source.Handle);
-        };
-        menu.IsOpen = true;
-    }
+    public void ShowTrayMenu() { ShowSettings(null, fromTray: true); }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
 
     public Border BuildMenu(string page)
     {
-        Border box = MenuBox(null);
-        Fill(box, page);
-        return box;
+        return MenuBox(MenuPage(page));
     }
 
-    void Fill(Border box, string page)
+    StackPanel MenuPage(string page)
     {
         StackPanel items = new StackPanel();
         Snapshot station = Station.Snap();
         bool linked = Sources.Linked(station);
-        box.Tag = page;
-        string name = QuickPage(page) ?? (page == "view" ? "Вид" : page == "look" ? "Оформление" :
-            page == "source" ? "Источник" : page == "settings" ? "Общие настройки" : "Настройки виджета");
-        string back = BackOf(page);
-        if (settingsPanel != null && ReferenceEquals(box, settingsPanel.Body))
-            settingsPanel.ShowPage(name, page.Length == 0 ? null : (Action)(() => Fill(box, back)));
-        else if (page.Length > 0)
-        {
-            items.Children.Add(NavItem("‹  " + name, "", () => Fill(box, back)));
-            items.Children.Add(Rule());
-        }
         if (page == "view")
         {
             items.Children.Add(MenuItem("Классический", !mini && !overlay && !taskbar, () => { SetTaskbar(false, false); SetMini(false, false); SetOverlay(false, false); UpdateSide(); Saved(); }));
@@ -1466,7 +1434,7 @@ sealed partial class MiniWindow : Window
         }
         else if (page == "source") AddSources(items, linked);
         else if (page == Quick.Wave || page == Quick.Liked || page.StartsWith("pl:") || page == "link") AddWhere(items, page, station);
-        else if (page == "playlists") AddPlaylists(items, box);
+        else if (page == "playlists") AddPlaylists(items, null);
         else if (page == "settings")
         {
             items.Children.Add(MenuItem("Поверх всех окон", Topmost, () => { Topmost = taskbar || !Topmost; SyncGlass(); if (TopmostChanged != null) TopmostChanged(Topmost); }));
@@ -1491,22 +1459,22 @@ sealed partial class MiniWindow : Window
             string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
             items.Children.Add(MenuItem("Открыть плеер", null, () => { if (OpenPlayer != null) OpenPlayer(); }));
             items.Children.Add(MenuItem("YouTube Music", null, () => OpenYouTube(null)));
-            AddQuick(items, box, station);
-            items.Children.Add(NavItem("Вид", view, () => OpenSettingsPage("view")));
-            items.Children.Add(NavItem("Оформление", "", () => OpenSettingsPage("look")));
-            items.Children.Add(NavItem("Источник", source, () => OpenSettingsPage("source")));
-            items.Children.Add(NavItem("Настройки", "", () => OpenSettingsPage("settings")));
+            AddQuick(items, station);
+            items.Children.Add(CascadeMenu.Branch("Вид", view, () => MenuPage("view")));
+            items.Children.Add(CascadeMenu.Branch("Оформление", "", () => MenuPage("look")));
+            items.Children.Add(CascadeMenu.Branch("Источник", source, () => MenuPage("source")));
+            items.Children.Add(CascadeMenu.Branch("Настройки", "", () => MenuPage("settings")));
             items.Children.Add(Rule());
             bool speaker = station.Phase == "connected", player = HasPlayer && linked;
             if (speaker && player)
-                items.Children.Add(NavItem("Открыть по ссылке (Ctrl+V)", "", () => PlayClipboard(link => { pendingLink = link; Fill(box, "link"); })));
+                items.Children.Add(MenuItem("Открыть по ссылке (Ctrl+V)", null, () => PlayClipboard(link => { pendingLink = link; ShowSettings(null, "link"); })));
             else items.Children.Add(MenuItem("Открыть по ссылке (Ctrl+V)", null, PlayClipboard));
             if (!linked && !Sources.Connecting) items.Children.Add(MenuItem("Войти в Яндекс — лайки и Станция…", null, () => ConnectStation(true)));
             if (IsVisible) items.Children.Add(MenuItem("Скрыть (значок в трее)", null, () => { Hide(); if (Hidden != null) Hidden(); }));
             else items.Children.Add(MenuItem("Показать виджет", null, () => { Show(); Activate(); }));
             items.Children.Add(MenuItem("Закрыть", null, () => { if (Quit != null) Quit(); }));
         }
-        box.Child = items;
+        return items;
     }
 
     static TextBlock Note(string text)
@@ -1516,33 +1484,6 @@ sealed partial class MiniWindow : Window
         t.MaxWidth = 260;
         t.TextWrapping = TextWrapping.Wrap;
         return t;
-    }
-
-    // строка раздела: название, текущее значение и «›»; меню не закрывает
-    UIElement NavItem(string text, string value, Action act)
-    {
-        SolidColorBrush bg = Ui.Brush(0, 255, 255, 255);
-        Grid row = new Grid { MinWidth = 240, Background = Brushes.Transparent };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bool back = text.StartsWith("‹");
-        TextBlock t = Ui.Label(text, 13, Ui.White, back ? FontWeights.SemiBold : FontWeights.Normal, Ui.Text);
-        t.Margin = new Thickness(0, 8, 12, 8);
-        Grid.SetColumn(t, 1);
-        row.Children.Add(t);
-        if (!back)
-        {
-            TextBlock v = Ui.Label((value.Length > 0 ? value + "  " : "") + "›", 12.5, Ui.Dim, FontWeights.Normal, Ui.Text);
-            v.Margin = new Thickness(0, 0, 12, 0); v.VerticalAlignment = VerticalAlignment.Center; v.MaxWidth = 150;
-            Grid.SetColumn(v, 2);
-            row.Children.Add(v);
-        }
-        Border wrap = new Border { CornerRadius = new CornerRadius(8), Child = row, Background = bg, Cursor = Cursors.Hand };
-        wrap.MouseEnter += (s, e) => Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100);
-        wrap.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150);
-        wrap.MouseLeftButtonUp += (s, e) => { e.Handled = true; act(); };
-        return wrap;
     }
 
     // «Источник»: само выбирает то, что играет, или всегда одно и то же
@@ -1699,17 +1640,15 @@ sealed partial class MiniWindow : Window
         row.Background = Brushes.Transparent;
         wrap.MouseEnter += (s, e) => Ui.Tint(bg, Color.FromArgb(0x1F, 255, 255, 255), 100);
         wrap.MouseLeave += (s, e) => Ui.Tint(bg, Color.FromArgb(0, 255, 255, 255), 150);
-        wrap.MouseLeftButtonUp += (s, e) =>
+        Action invoke = () =>
         {
-            e.Handled = true;
             if (menu != null) menu.IsOpen = false;
-            var panel = settingsPanel;
-            bool inline = panel != null && panel.IsAncestorOf(wrap);
-            string page = inline ? (string)panel.Body.Tag : "";
-            if (inline && (!check.HasValue || page == "view")) CloseSettings();
+            CloseSettings();
             act();
-            if (inline && ReferenceEquals(settingsPanel, panel)) Fill(panel.Body, page);
         };
+        wrap.Tag = invoke;
+        System.Windows.Automation.AutomationProperties.SetName(wrap, text);
+        wrap.MouseLeftButtonUp += (s, e) => { e.Handled = true; invoke(); };
         return wrap;
     }
 
