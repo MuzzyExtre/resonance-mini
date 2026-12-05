@@ -24,6 +24,7 @@ static class PlayerApp
     [STAThread]
     static int Main(string[] args)
     {
+        if (YouTubeBridge.IsHost(args)) return YouTubeBridge.RunHost(args[0]);
         Updater.Asset = "ResonancePlayer.exe";
         if (args.Length >= 3 && args[0] == "--shot") return Shot(args);
         bool updated = args.Length >= 2 && args[0] == "--updated";
@@ -51,6 +52,9 @@ static class PlayerApp
             Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Library.Load();
             Engine.Init(app.Dispatcher);
+            Sources.YouTubeSnap = YouTubeSession.Snap;
+            Sources.YouTubeCommand = YouTubeSession.Command;
+            YouTubeBridge.Start();
             PlayerWindow w = new PlayerWindow();
             w.Resume();   // где остановились в прошлый раз — на паузе
             if (updated) Engine.TakeHandoff();   // после обновления — ровно то, что играло, и играет дальше

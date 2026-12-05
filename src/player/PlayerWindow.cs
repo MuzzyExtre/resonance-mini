@@ -610,7 +610,7 @@ sealed partial class PlayerWindow : Window
         if (saved > 0 || Library.YmHere) LibRow("saved", Tile(DownloadGlyph, Color.FromRgb(0x1F, 0xA3, 0xC4), Color.FromRgb(0x0B, 0x3D, 0x4E), null), "Скачанное", saved > 0 ? Count(saved) + " · без сети" : "Пока пусто");
 
         Section("Сервисы", null);
-        LibRow("ytm", Tile(Ui.Play, YouTubeRed, YouTubeDark, null), YouTubeMusic.Name, "Веб-плеер");
+        LibRow("ytm", Tile(Ui.Play, YouTubeRed, YouTubeDark, null), YouTubeMusic.Name, "Песни и плейлисты");
 
         Section("Плейлисты", () => NewList(null));
         foreach (LocalList l in Library.Lists)
@@ -1489,8 +1489,8 @@ sealed partial class PlayerWindow : Window
         }
         else if (view == "ytm")
         {
-            Head("Веб-плеер", YouTubeMusic.Name, Ui.Play, YouTubeRed, YouTubeDark);
-            Custom(Paragraph("Запустите трек в браузере и выберите источник в меню «Где играет»."));
+            Head("Медиатека", YouTubeMusic.Name, Ui.Play, YouTubeRed, YouTubeDark);
+            Custom(YouTubePage());
         }
         else if (view == "login" && !Station.LoggedIn)
         {
@@ -1619,15 +1619,10 @@ sealed partial class PlayerWindow : Window
             actions.Children.Add(Pill("Добавить папку", AddGlyph, true, AddFolder));
             actions.Children.Add(Pill("Перечитать", AgainGlyph, false, Library.Scan));
         }
-        else if (view == "ytm")
-        {
-            actions.Children.Add(Pill("Открыть YouTube Music", Ui.Play, true, () => OpenYouTube(YouTubeMusic.Home)));
-            actions.Children.Add(Pill("Медиатека", ListGlyph, false, () => OpenYouTube(YouTubeMusic.Collection)));
-        }
         else if (view == "search")
         {
             string q = query;
-            actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => OpenYouTube(YouTubeMusic.Search(q))));
+            actions.Children.Add(Pill("Искать в YouTube Music", SearchGlyph, false, () => BrowseYouTube(YouTubeMusic.Search(q), "Поиск · " + q)));
         }
         else if (view.StartsWith("ym:"))
         {
@@ -2129,7 +2124,7 @@ sealed partial class PlayerWindow : Window
     void PlayFrom(string text)
     {
         Uri youtube = YouTubeMusic.Link(text);
-        if (youtube != null) { OpenYouTube(youtube); return; }
+        if (youtube != null) { OpenYouTubeLink(youtube); return; }
         MusicLink link = MusicLink.Parse(text);
         if (link == null) { Toast("Нужна ссылка на Яндекс Музыку или YouTube Music", false); return; }
         if (Station.Snap().Phase == "connected")
@@ -2139,14 +2134,6 @@ sealed partial class PlayerWindow : Window
             return;
         }
         RemotePlay("link", link.Path, link);   // в самом плеере
-    }
-
-    static readonly Color YouTubeRed = Color.FromRgb(0xD6, 0x32, 0x40);
-    static readonly Color YouTubeDark = Color.FromRgb(0x79, 0x1C, 0x29);
-
-    void OpenYouTube(Uri url)
-    {
-        if (!YouTubeMusic.Open(url)) Toast("Не удалось открыть YouTube Music", false);
     }
 
     // ---------- меню ----------
@@ -2248,6 +2235,8 @@ sealed partial class PlayerWindow : Window
         items.Children.Add(Check("Авто — то, что сейчас играет", choice == Sources.Auto, () => Choose(Sources.Auto)));
         items.Children.Add(Check("Этот плеер — своя музыка", choice == Sources.Own, () => Choose(Sources.Own)));
         if (linked) items.Children.Add(Check(Speaker(st.Name), choice == Sources.StationOnly, () => Choose(Sources.StationOnly)));
+        if (youtubeConnected || choice == YouTubeMusic.Source)
+            items.Children.Add(Check(YouTubeMusic.Name, choice == YouTubeMusic.Source, () => Choose(YouTubeMusic.Source)));
         List<string> apps = Players.Apps();
         foreach (string app in apps)
         {
@@ -2255,7 +2244,7 @@ sealed partial class PlayerWindow : Window
             items.Children.Add(Check(Players.Title(a), choice == a, () => Choose(a)));
         }
         /* выбранный плеер сейчас закрыт — оставляем его в списке, чтобы выбор было видно */
-        if (choice.Length > 0 && choice != Sources.StationOnly && choice != Sources.Own && !apps.Contains(choice))
+        if (choice.Length > 0 && choice != Sources.StationOnly && choice != Sources.Own && choice != YouTubeMusic.Source && !apps.Contains(choice))
         {
             string c = choice;
             items.Children.Add(Check(Players.Title(c) + " — не запущен", true, () => Choose(c)));
@@ -2775,6 +2764,7 @@ sealed partial class PlayerWindow : Window
 
     public void Refresh()
     {
+        RefreshYouTube();
         Snapshot s = snapper();
         Snapshot st = Station.Snap();
         bool connected = st.Phase == "connected";
@@ -3050,6 +3040,7 @@ sealed partial class PlayerWindow : Window
     {
         if (uri.StartsWith("player:")) return Engine.Art(uri);
         if (uri.StartsWith("local:")) return Players.Cover(uri);
+        if (YouTubeMusic.CoverUrl(uri)) return Station.YouTubeCover(uri);
         return Station.Picture(uri, "400x400");
     }
 

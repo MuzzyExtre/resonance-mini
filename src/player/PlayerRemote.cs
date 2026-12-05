@@ -15,6 +15,13 @@ sealed partial class PlayerWindow
     public string Remote(string line)
     {
         line = (line ?? "").Trim();
+        if (line == "youtube" || line.StartsWith("youtube ", StringComparison.Ordinal))
+        {
+            Uri url = line.Length > 8 ? YouTubeMusic.Link(line.Substring(8)) : null;
+            if (line != "youtube" && url == null) return "error";
+            Dispatcher.BeginInvoke(new Action(() => { Open(); if (url == null) Go("ytm"); else OpenYouTubeLink(url); }));
+            return "ok";
+        }
         if (line == "volume?") return Library.Volume.ToString("0.###", CultureInfo.InvariantCulture);
         if (line == "update")
         {

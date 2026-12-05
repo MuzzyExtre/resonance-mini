@@ -1085,7 +1085,17 @@ sealed partial class MiniWindow : Window
 
     void OpenYouTube(Uri url)
     {
-        if (!YouTubeMusic.Open(url)) Toast("Не удалось открыть YouTube Music", false);
+        if (!HasPlayer || ToPlayer == null)
+        {
+            if (OpenPlayer != null) OpenPlayer();
+            return;
+        }
+        string command = url == null ? "youtube" : "youtube " + url.AbsoluteUri;
+        Task.Run(() =>
+        {
+            bool ok = ToPlayer(command) == "ok";
+            if (!ok) Dispatcher.BeginInvoke(new Action(() => Toast("Не удалось открыть YouTube Music в плеере", false)));
+        });
     }
 
     // ---------- размер и прозрачность ----------
@@ -1438,7 +1448,7 @@ sealed partial class MiniWindow : Window
             if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
             string source = choice == Sources.Auto ? "авто" : choice == Sources.StationOnly ? "Станция" : Players.Title(choice);
             items.Children.Add(MenuItem("Открыть плеер", null, () => { if (OpenPlayer != null) OpenPlayer(); }));
-            items.Children.Add(MenuItem("Открыть YouTube Music", null, () => OpenYouTube(YouTubeMusic.Home)));
+            items.Children.Add(MenuItem("YouTube Music", null, () => OpenYouTube(null)));
             AddQuick(items, box, station);
             items.Children.Add(NavItem("Вид", view, () => Fill(box, "view")));
             items.Children.Add(NavItem("Оформление", "", () => Fill(box, "look")));

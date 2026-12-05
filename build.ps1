@@ -23,7 +23,14 @@ $opts = @('/nologo', '/target:winexe', '/optimize+', '/codepage:65001',
           "/r:$env:WINDIR\System32\WinMetadata\Windows.Media.winmd", "/r:$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd")
 foreach ($program in @(@('widget', 'ResonanceMini.exe', 'app.ico'), @('player', 'ResonancePlayer.exe', 'player.ico'))) {
     $exe = Join-Path $out $program[1]
-    & $csc @opts "/win32icon:$(Join-Path $root $program[2])" "/out:$exe" (Get-Sources $program[0])
+    $resources = @()
+    if ($program[0] -eq 'player') {
+        $resources = @('manifest.json', 'background.js', 'music.js') | ForEach-Object {
+            $file = Join-Path $root "src\youtube-extension\$_"
+            "/resource:$file,YouTubeExtension.$_"
+        }
+    }
+    & $csc @opts @resources "/win32icon:$(Join-Path $root $program[2])" "/out:$exe" (Get-Sources $program[0])
     if ($LASTEXITCODE -ne 0) { Write-Host 'Ошибка сборки / Build failed'; exit 1 }
     Write-Host "Готово: $exe"
 }

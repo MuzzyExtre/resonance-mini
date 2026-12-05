@@ -330,8 +330,17 @@ static class Sources
     public static Func<Snapshot> OwnSnap = null;              // null — своего проигрывания нет
     public static Action<string, double> OwnCommand = null;
 
+    public static Func<Snapshot> YouTubeSnap = null;
+    public static Action<string, double> YouTubeCommand = null;
+
     static Snapshot Mine() { return OwnSnap != null ? OwnSnap() : null; }
-    static Snapshot Of(string source) { return source == Own ? Mine() : Players.Snap(source); }
+    static Snapshot YouTube() { return YouTubeSnap != null ? YouTubeSnap() : null; }
+    static Snapshot Of(string source)
+    {
+        if (source == Own) return Mine();
+        if (source == YouTubeMusic.Source) return YouTube();
+        return Players.Snap(source);
+    }
 
     // вызывается только из потока окна
     public static Snapshot Snap()
@@ -363,6 +372,8 @@ static class Sources
         if (station.HasTrack && station.Playing) { shown = StationOnly; return station; }
         Snapshot mine = Mine();
         if (mine != null && mine.Playing) { shown = Own; return mine; }
+        Snapshot youtube = YouTube();
+        if (youtube != null && youtube.Playing) { shown = YouTubeMusic.Source; return youtube; }
         string playing = Players.PlayingApp();
         Snapshot local = Players.Snap(playing);
         if (local != null) { shown = playing; return local; }
@@ -380,6 +391,7 @@ static class Sources
     public static void Command(string source, string c, double v)
     {
         if (source == Own) { if (OwnCommand != null) OwnCommand(c, v); }
+        else if (source == YouTubeMusic.Source) { if (YouTubeCommand != null) YouTubeCommand(c, v); }
         else if (source.Length > 0) Players.Command(source, c, v);
         else Station.Command(c, v);
     }

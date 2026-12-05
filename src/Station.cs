@@ -160,12 +160,18 @@ static partial class Station
         }
     }
 
-    static byte[] Download(string url, int max)
+    public static byte[] YouTubeCover(string url)
+    {
+        return YouTubeMusic.CoverUrl(url) ? Download(url, 4 << 20, false) : null;
+    }
+
+    static byte[] Download(string url, int max, bool redirects = true)
     {
         HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
         r.UserAgent = UA;
         r.Timeout = 15000;
         r.ReadWriteTimeout = 15000;
+        r.AllowAutoRedirect = redirects;
         using (HttpWebResponse resp = (HttpWebResponse)r.GetResponse())
         using (Stream s = resp.GetResponseStream())
         using (MemoryStream ms = new MemoryStream())
