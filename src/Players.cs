@@ -3,11 +3,14 @@
 // в сеть за этим программа не ходит. Громкость — того самого приложения в микшере Windows.
 // Здесь же выбор источника: один из плееров или Яндекс Станция, если её подключили в меню.
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Web.Script.Serialization;
 using Windows.Foundation;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
@@ -308,22 +311,25 @@ static class Players
     }
 }
 
-// выбор источника: что показывать в окне
+// выбор источника: что показывать в окне.
+// «Авто» показывает то, что включили последним, а не всё подряд, что где-то стоит на паузе или играет фоном:
+// запустили музыку в другом плеере — переходим к нему, открыли плеер Resonance — к нему. Что показывали
+// в последний раз, виджет помнит и после перезапуска. Приложения, которые подхватывать не нужно (браузер
+// с роликами, например), можно исключить — тогда их видно, только если выбрать вручную
 static class Sources
 {
     public const string Auto = "", StationOnly = "station";
     public static volatile string Choice = Auto;   // "" — само, "station" или идентификатор приложения
     public static volatile bool Connecting;       // из меню попросили подключить Станцию — показываем вход
-    static string shown = StationOnly;
 
     // Станция — дополнительная: пока в Яндекс не вошли, это обычный плеер без QR-кода
     public static bool Linked(Snapshot station) { return station.Phase != "unlinked" && station.Phase != "login"; }
 
     // на колонку отправили музыку — в «Авто» показываем её, даже если на компьютере ещё что-то играет
-    public static void FollowStation() { shown = StationOnly; }
+    public static void FollowStation() { Prefer(StationOnly); }
 
     // включили музыку в своём плеере — показываем её
-    public static void Follow(string source) { shown = source; }
+    public static void Follow(string source) { Prefer(source); }
 
     /* Локальные треки виджет видит через Windows, а встроенный YouTube получает через канал плеера. */
     public const string Own = "resonance";
@@ -340,6 +346,107 @@ static class Sources
         if (source == Own) return Mine();
         if (source == YouTubeMusic.Source) return YouTube();
         return Players.Snap(source);
+    }
+
+    // ---------- что включили последним и что не подхватывать ----------
+    // общий файл виджета и плеера: исключения у них одни, а «последнее» у каждого своё
+    static string FilePath { get { return Path.Combine(Station.Dir, "sources.json"); } }
+
+    static readonly object sync = new object(), disk = new object();
+    static readonly HashSet<string> ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    static string preferred;                 // что включили последним; null — пока ничего
+    static string role = "";                 // "widget" | "player"; пусто — снимки окна и проверки, без записи
+    static bool keepLast;                    // помнить последнее между запусками
+    static Dictionary<string, bool> seen;    // что было в прошлый раз и играло ли; null — ещё не смотрели
+    static DateTime born, fileAt, checkedAt;
+
+    /* start — с чего начинать (плеер начинает с себя); null — с того, что показывали в прошлый раз */
+    public static void Load(string who, string start)
+    {
+        role = who;
+        keepLast = start == null;
+        Read(keepLast);
+        if (start != null) lock (sync) preferred = start;
+    }
+
+    static Dictionary<string, object> ReadFile()
+    {
+        try { return new JavaScriptSerializer().DeserializeObject(File.ReadAllText(FilePath)) as Dictionary<string, object>; }
+        catch { return null; }
+    }
+
+    static void Read(bool withLast)
+    {
+        Dictionary<string, object> d = ReadFile();
+        try { fileAt = File.GetLastWriteTimeUtc(FilePath); } catch { }
+        lock (sync)
+        {
+            ignored.Clear();
+            if (d == null) return;
+            object v;
+            if (d.TryGetValue("ignore", out v) && v is IList)
+                foreach (object o in (IList)v) { string s = o as string; if (!string.IsNullOrEmpty(s)) ignored.Add(s); }
+            if (withLast && d.TryGetValue("last", out v) && v is Dictionary<string, object>)
+            {
+                object l;
+                if (((Dictionary<string, object>)v).TryGetValue(role, out l) && l is string && ((string)l).Length > 0) preferred = (string)l;
+            }
+        }
+    }
+
+    // другой процесс поменял исключения — подхватываем, проверяя файл не чаще раза в две секунды
+    static void Refresh()
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - checkedAt).TotalSeconds < 2) return;
+        checkedAt = now;
+        try { if (File.GetLastWriteTimeUtc(FilePath) != fileAt) Read(false); } catch { }
+    }
+
+    /* пишем только своё: «последнее» этого процесса или список исключений — чтобы не затереть чужое */
+    static void Save(bool last, bool ignore)
+    {
+        if (role.Length == 0) return;
+        string mine;
+        string[] skip;
+        lock (sync) { mine = preferred ?? ""; skip = new List<string>(ignored).ToArray(); }
+        lock (disk)
+            try
+            {
+                Dictionary<string, object> d = ReadFile() ?? new Dictionary<string, object>();
+                if (last)
+                {
+                    object v;
+                    Dictionary<string, object> lasts = d.TryGetValue("last", out v) ? v as Dictionary<string, object> : null;
+                    if (lasts == null) lasts = new Dictionary<string, object>();
+                    lasts[role] = mine;
+                    d["last"] = lasts;
+                }
+                if (ignore) d["ignore"] = skip;
+                File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(d));
+                fileAt = File.GetLastWriteTimeUtc(FilePath);
+            }
+            catch (Exception e) { Station.Log("источники: не записались — " + e.Message); }
+    }
+
+    static void Prefer(string source)
+    {
+        lock (sync) { if (preferred == source) return; preferred = source; }
+        if (keepLast) ThreadPool.QueueUserWorkItem(_ => Save(true, false));
+    }
+
+    // Станцию и сам плеер исключить нельзя — это и есть то, ради чего программа
+    public static bool CanIgnore(string source) { return !string.IsNullOrEmpty(source) && source != StationOnly && source != Own && !Players.IsResonance(source); }
+
+    public static bool Ignored(string source) { lock (sync) return CanIgnore(source) && ignored.Contains(source); }
+
+    public static List<string> IgnoredApps() { lock (sync) { List<string> l = new List<string>(ignored); l.Sort(StringComparer.OrdinalIgnoreCase); return l; } }
+
+    public static void SetIgnored(string source, bool on)
+    {
+        if (!CanIgnore(source)) return;
+        lock (sync) { if (on) ignored.Add(source); else ignored.Remove(source); }
+        Save(false, true);
     }
 
     // вызывается только из потока окна
@@ -365,26 +472,53 @@ static class Sources
         if (choice == StationOnly && linked) return station;
         Snapshot chosen = Of(choice);
         if (chosen != null) return chosen;
-        /* авто (или выбранный плеер закрыт): показываем то, что играет. Пока показанный играет, не
-           перескакиваем; на паузе остаётся последнее, что играло */
-        Snapshot kept = shown == StationOnly ? station : Of(shown);
-        if (kept != null && kept.HasTrack && kept.Playing) return kept;
-        if (station.HasTrack && station.Playing) { shown = StationOnly; return station; }
-        Snapshot mine = Mine();
-        if (mine != null && mine.Playing) { shown = Own; return mine; }
-        Snapshot youtube = YouTube();
-        if (youtube != null && youtube.Playing) { shown = YouTubeMusic.Source; return youtube; }
-        string playing = Players.PlayingApp();
-        Snapshot local = Players.Snap(playing);
-        if (local != null) { shown = playing; return local; }
-        if (kept != null && kept.HasTrack) return kept;
-        if (station.HasTrack) { shown = StationOnly; return station; }
-        if (mine != null) { shown = Own; return mine; }
+
+        /* авто (или выбранный плеер закрыт). Всё, что сейчас есть: Станция, свой плеер, YouTube Music
+           и плееры Windows — главный по мнению Windows первым */
+        Refresh();
+        List<string> order = new List<string> { StationOnly, Own, YouTubeMusic.Source };
         string main = Players.MainApp();
-        local = Players.Snap(main);
-        if (local != null) { shown = main; return local; }
-        if (youtube != null) { shown = YouTubeMusic.Source; return youtube; }
-        shown = StationOnly;
+        if (main != null) order.Add(main);
+        order.AddRange(Players.Apps());
+        Dictionary<string, Snapshot> all = new Dictionary<string, Snapshot>();
+        List<string> present = new List<string>();
+        foreach (string source in order)
+        {
+            if (all.ContainsKey(source) || Ignored(source)) continue;
+            Snapshot x = source == StationOnly ? station : Of(source);
+            if (x == null || !x.HasTrack) continue;
+            all[source] = x;
+            present.Add(source);
+        }
+
+        /* что включили только что: заиграло там, где не играло, или открылся плеер Resonance. В первые
+           секунды после запуска только смотрим, что уже есть, — иначе всё, что играло фоном, считалось бы новым */
+        string started = null;
+        DateTime now = DateTime.UtcNow;
+        lock (sync)
+        {
+            if (seen == null) { seen = new Dictionary<string, bool>(); born = now; }
+            bool settled = (now - born).TotalSeconds > 6;
+            foreach (string source in present)
+            {
+                bool playing = all[source].Playing, before;
+                bool known = seen.TryGetValue(source, out before);
+                if (started == null && ((playing && !before && (known || settled)) || (!known && settled && Players.IsResonance(source))))
+                    started = source;
+            }
+            seen.Clear();
+            foreach (string source in present) seen[source] = all[source].Playing;
+        }
+        if (started != null) Prefer(started);
+
+        string pref;
+        lock (sync) pref = preferred;
+        Snapshot shown;
+        if (pref != null && all.TryGetValue(pref, out shown)) return shown;
+        /* то, что включали последним, сейчас закрыто: играющее, иначе то, где есть трек. Своим выбором
+           это не считаем — откроют прежний плеер, и он снова будет на виду */
+        foreach (string source in present) if (all[source].Playing) return all[source];
+        if (present.Count > 0) return all[present[0]];
         /* колонки рядом нет (или вход нужен только для лайков) — не пишем «Ищу Станцию», пока её не выбрали */
         return linked && station.Phase == "connected" ? station : new Snapshot { Phase = "idle", Note = station.Note == "relogin" ? station.Note : "" };
     }

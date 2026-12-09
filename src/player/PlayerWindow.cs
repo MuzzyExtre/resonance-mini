@@ -2424,7 +2424,7 @@ sealed partial class PlayerWindow : Window
         bool linked = Sources.Linked(st);
         string choice = Sources.Choice;
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
-        items.Children.Add(Check("Авто — то, что сейчас играет", choice == Sources.Auto, () => Choose(Sources.Auto)));
+        items.Children.Add(Check("Авто — что включили последним", choice == Sources.Auto, () => Choose(Sources.Auto)));
         items.Children.Add(Check("Этот плеер — своя музыка", choice == Sources.Own, () => Choose(Sources.Own)));
         if (linked) items.Children.Add(Check(Speaker(st.Name), choice == Sources.StationOnly, () => Choose(Sources.StationOnly)));
         if (YouTubeSnapshot() != null || choice == YouTubeMusic.Source)
@@ -2440,6 +2440,22 @@ sealed partial class PlayerWindow : Window
         {
             string c = choice;
             items.Children.Add(Check(Players.Title(c) + " — не запущен", true, () => Choose(c)));
+        }
+        /* что «Авто» не подхватывает — например, браузер, где смотрят ролики */
+        List<string> skip = new List<string>();
+        if (YouTubeSnapshot() != null) skip.Add(YouTubeMusic.Source);
+        foreach (string app in apps) if (Sources.CanIgnore(app) && !skip.Contains(app)) skip.Add(app);
+        foreach (string app in Sources.IgnoredApps()) if (!skip.Contains(app)) skip.Add(app);
+        if (skip.Count > 0)
+        {
+            items.Children.Add(Rule());
+            items.Children.Add(Caption("Не подхватывать в «Авто»"));
+            foreach (string app in skip)
+            {
+                string a = app;
+                bool off = Sources.Ignored(a);
+                items.Children.Add(Check(Players.Title(a), off, () => { Sources.SetIgnored(a, !off); Refresh(); }));
+            }
         }
         return items;
     }

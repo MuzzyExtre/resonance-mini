@@ -114,6 +114,7 @@ static class Library
             if (d.TryGetValue("target", out v)) Target = v as string == "station" ? "station" : "here";   // «в приложении» больше нет
             if (d.TryGetValue("section", out v)) Section = v as string ?? "all";
             if (d.TryGetValue("source", out v)) Source = v as string ?? "";
+            if (Source == YouTubeMusic.Source) Source = "";   // прежние версии закрепляли YouTube сами, без выбора
             if (d.TryGetValue("nowPane", out v)) NowPane = !(v is bool) || (bool)v;
             if (d.TryGetValue("autoUpdate", out v)) AutoUpdate = !(v is bool) || (bool)v;
             if (d.TryGetValue("ymHere", out v)) YmHere = v is bool && (bool)v;

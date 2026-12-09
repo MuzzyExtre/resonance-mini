@@ -59,12 +59,13 @@ static class PlayerApp
             Station.Init();
             Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Library.Load();
+            Sources.Load("player", Sources.Own);   // открыли плеер — на виду его собственная музыка
             Engine.Init(app.Dispatcher);
             PlayerWindow w = new PlayerWindow();
             Sources.YouTubeSnap = w.YouTubeSnapshot;
             Sources.YouTubeCommand = w.YouTubeCommand;
             w.Quit = () => { w.ReleaseYouTubePlayer(); app.Shutdown(); };
-            w.Resume();   // где остановились в прошлый раз — на паузе
+            if (!Engine.ResumeLast()) w.Resume();   // где остановились в прошлый раз — на паузе
             if (updated) Engine.TakeHandoff();   // после обновления — ровно то, что играло, и играет дальше
 
             WinForms.NotifyIcon tray = new WinForms.NotifyIcon();
@@ -86,10 +87,10 @@ static class PlayerApp
                 told = true;
                 tray.ShowBalloonTip(3000, "Resonance Плеер", loading ? "Скачивание идёт дальше. Выйти можно из меню значка" : "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
             };
-            app.Exit += (s, e) => { YouTubeAudio.Stop(); Engine.Remember(); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+            app.Exit += (s, e) => { YouTubeAudio.Stop(); Engine.Remember(); Engine.SaveLast(true); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
             /* место в треке запоминаем и по ходу — на случай, если компьютер выключат, не закрыв плеер */
             DispatcherTimer keep = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-            keep.Tick += (s, e) => { if (Engine.Current != null) { Engine.Remember(); Library.Save(); } };
+            keep.Tick += (s, e) => { if (Engine.Current != null) { Engine.Remember(); Engine.SaveLast(false); Library.Save(); } };
             keep.Start();
 
             Thread waiter = new Thread(() =>

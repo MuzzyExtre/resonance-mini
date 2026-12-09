@@ -10,9 +10,34 @@ using System.Web.Script.Serialization;
 static partial class Engine
 {
     static string HandoffPath { get { return Path.Combine(Library.Home ?? Station.Dir, "player-handoff.json"); } }
+    /* то же самое для обычного перезапуска: что играло в прошлый раз — трек Яндекса, волна, плейлист */
+    static string LastPath { get { return Path.Combine(Library.Home ?? Station.Dir, "player-last.json"); } }
 
     // записать, что играет; false — нечего передавать
-    public static bool SaveHandoff()
+    public static bool SaveHandoff() { return SaveState(HandoffPath); }
+
+    // новая версия: продолжить с того же места. Файл читается один раз и удаляется
+    public static bool TakeHandoff() { return TakeState(HandoffPath, true); }
+
+    static string lastKey = "";
+
+    /* запомнить сеанс. По таймеру — только если сменился трек: весь список «Вся музыка» каждые полминуты
+       не переписываем; при выходе — всегда, с точным местом */
+    public static void SaveLast(bool always)
+    {
+        if (current == null) return;
+        string key = current.Key + "|" + Context + "|" + wave;
+        if (!always && key == lastKey) return;
+        if (SaveState(LastPath)) lastKey = key;
+    }
+
+    // открыли плеер: тот же трек и то же место, на паузе. false — запоминать было нечего
+    public static bool ResumeLast() { return current == null && TakeState(LastPath, false); }
+
+    // где сейчас трек; пока его файл не открылся — то место, с которого его откроем
+    static double Position { get { return startAt > 0 || player == null ? startAt : player.PlaybackSession.Position.TotalSeconds; } }
+
+    static bool SaveState(string path)
     {
         if (current == null) return false;
         Dictionary<string, object> d = new Dictionary<string, object>();
@@ -24,19 +49,19 @@ static partial class Engine
         d["order"] = order.ToArray();
         d["at"] = at;
         d["current"] = Pack(current);
-        d["position"] = player != null ? Math.Round(player.PlaybackSession.Position.TotalSeconds, 1) : 0;
+        d["position"] = Math.Round(Position, 1);
         d["playing"] = wants;
         d["wave"] = wave;
         d["batch"] = waveBatch;
         d["context"] = Context;
-        try { File.WriteAllText(HandoffPath, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(d)); return true; }
+        try { File.WriteAllText(path, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(d)); return true; }
         catch (Exception e) { Station.Log("плеер: не записалось, что играет — " + e.Message); return false; }
     }
 
-    // новая версия: продолжить с того же места. Файл читается один раз и удаляется
-    public static bool TakeHandoff()
+    /* handoff — файл передачи при обновлении: читается один раз и удаляется, и что играло — играет дальше.
+       Иначе это память о прошлом сеансе: остаётся на месте, а музыка ждёт на паузе */
+    static bool TakeState(string path, bool handoff)
     {
-        string path = HandoffPath;
         if (!File.Exists(path)) return false;
         try
         {
@@ -60,11 +85,11 @@ static partial class Engine
             /* та же песня с того же места; играла — играет дальше */
             startAt = Math.Max(0, Convert.ToDouble(d["position"], CultureInfo.InvariantCulture));
             Start(now, false);
-            if (d["playing"] is bool && (bool)d["playing"]) Toggle();
+            if (handoff && d["playing"] is bool && (bool)d["playing"]) Toggle();
             return true;
         }
-        catch (Exception e) { Station.Log("плеер: не продолжилось после обновления — " + e.Message); return false; }
-        finally { try { File.Delete(path); } catch { } }
+        catch (Exception e) { Station.Log("плеер: не продолжилось " + (handoff ? "после обновления" : "с прошлого раза") + " — " + e.Message); return false; }
+        finally { if (handoff) try { File.Delete(path); } catch { } }
     }
 
     static List<int> Sequence(int n) { List<int> l = new List<int>(); for (int i = 0; i < n; i++) l.Add(i); return l; }

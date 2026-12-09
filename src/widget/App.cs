@@ -153,6 +153,7 @@ static class App
             tray.Visible = true;
 
             Sources.Choice = set.Source;
+            Sources.Load("widget", null);   // «Авто» начинает с того, что показывали в прошлый раз
             Sources.YouTubeSnap = PlayerLink.YouTubeSnapshot;
             Sources.YouTubeCommand = PlayerLink.SendYouTubeControl;
             PlayerLink.TrackYouTube();

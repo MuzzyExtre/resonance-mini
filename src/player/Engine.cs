@@ -232,7 +232,8 @@ static partial class Engine
                 ui.BeginInvoke(new Action(() =>
                 {
                     if (mine != opening || current != s) return;
-                    if (url == null && net) { GoOffline(); return; }
+                    /* сети нет: играло — переходим на скачанное; открыли плеер и трек ждёт на паузе — просто ждёт */
+                    if (url == null && net) { if (wants) GoOffline(); return; }
                     if (url == null) { Failed("Яндекс Музыка не дала трек — нужна подписка Плюс, или он доступен только в её приложении"); return; }
                     try
                     {
@@ -248,7 +249,7 @@ static partial class Engine
         if (play) Sources.Follow(Id);
         if (wave.Length > 0)
         {
-            WaveSays("trackStarted", s, 0);
+            if (play) WaveSays("trackStarted", s, 0);
             if (at >= order.Count - 2) MoreWave(false);   // заранее, чтобы следующий был под рукой
         }
         Raise();
@@ -279,7 +280,7 @@ static partial class Engine
     public static void Remember()
     {
         Library.ResumeFile = current != null ? current.Location : "";
-        Library.ResumeAt = current != null && player != null ? Math.Round(player.PlaybackSession.Position.TotalSeconds, 1) : 0;
+        Library.ResumeAt = current != null ? Math.Round(Position, 1) : 0;
         Library.ResumeContext = current != null ? Context : "";
     }
 
@@ -305,6 +306,14 @@ static partial class Engine
     {
         if (current == null) return;
         wants = !wants;
+        /* трек Яндекса, которому при открытии плеера не досталось ссылки (не было сети), — открываем заново */
+        if (wants && !current.Local && Downloads.Find(current.Id) == null && Player.Source == null)
+        {
+            double keep = startAt;
+            Start(current, true);
+            startAt = keep;
+            return;
+        }
         if (wants) { Player.Play(); Sources.Follow(Id); }
         else Player.Pause();
         Publish();
@@ -406,6 +415,7 @@ static partial class Engine
         Station.Log("плеер: не проиграть «" + current.Title + "» — " + why);
         Action<string> p = Problem;
         if (p != null) p("Не получилось проиграть «" + current.Title + "»");
+        if (!wants) { Publish(); Raise(); return; }   // трек ждал на паузе — сам дальше не переключаемся
         /* битый файл пропускаем, но не бесконечно: вдруг пропала вся папка */
         if (++failures < 5) Next(false);
         else { wants = false; Publish(); Raise(); }

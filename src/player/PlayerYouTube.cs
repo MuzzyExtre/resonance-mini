@@ -464,7 +464,11 @@ sealed partial class PlayerWindow
     void YouTubeBeganPlaying()
     {
         PauseOwn();
-        if (Sources.Choice != YouTubeMusic.Source) Choose(YouTubeMusic.Source);
+        /* заиграл YouTube — показываем его через «Авто», а не закрепляем источник: включат свою музыку —
+           внизу снова она, а не YouTube на паузе */
+        if (Sources.Choice != Sources.Auto && Sources.Choice != YouTubeMusic.Source) Choose(Sources.Auto);
+        Sources.Follow(YouTubeMusic.Source);
+        Refresh();
     }
 
     void SetYouTubeStatus(string text)

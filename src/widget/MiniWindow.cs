@@ -1493,12 +1493,25 @@ sealed partial class MiniWindow : Window
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;   // Станцию отключили — работает «Авто»
         List<string> apps = Players.Apps();
         if (PlayerLink.YouTubeSnapshot() != null && !apps.Contains(YouTubeMusic.Source)) apps.Insert(0, YouTubeMusic.Source);
-        items.Children.Add(SourceItem("Авто — что сейчас играет", Sources.Auto, choice));
+        items.Children.Add(SourceItem("Авто — что включили последним", Sources.Auto, choice));
         if (linked) items.Children.Add(SourceItem("Яндекс Станция", Sources.StationOnly, choice));
         foreach (string app in apps) items.Children.Add(SourceItem(Players.Title(app), app, choice));
         /* выбранный плеер сейчас закрыт — оставляем его в списке, чтобы выбор было видно */
         if (choice != Sources.Auto && choice != Sources.StationOnly && !apps.Contains(choice))
             items.Children.Add(SourceItem(Players.Title(choice) + " (не запущен)", choice, choice));
+        /* что «Авто» не подхватывает — например, браузер, где смотрят ролики */
+        List<string> skip = new List<string>();
+        foreach (string app in apps) if (Sources.CanIgnore(app) && !skip.Contains(app)) skip.Add(app);
+        foreach (string app in Sources.IgnoredApps()) if (!skip.Contains(app)) skip.Add(app);
+        if (skip.Count == 0) return;
+        items.Children.Add(Rule());
+        items.Children.Add(Note("Не подхватывать в «Авто»"));
+        foreach (string app in skip)
+        {
+            string a = app;
+            bool off = Sources.Ignored(a);
+            items.Children.Add(MenuItem(Players.Title(a), off, () => { Sources.SetIgnored(a, !off); Apply(Sources.Snap()); }));
+        }
     }
 
     void ConnectStation(bool on)
