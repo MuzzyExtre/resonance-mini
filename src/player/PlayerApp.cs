@@ -62,6 +62,7 @@ static class PlayerApp
             Sources.Load("player", Sources.Own);   // открыли плеер — на виду его собственная музыка
             Engine.Init(app.Dispatcher);
             PlayerWindow w = new PlayerWindow();
+            Hotkeys.Start(w.Hotkey);   // сочетания клавиш для музыки — общие с виджетом
             Sources.YouTubeSnap = w.YouTubeSnapshot;
             Sources.YouTubeCommand = w.YouTubeCommand;
             w.Quit = () => { w.ReleaseYouTubePlayer(); app.Shutdown(); };
@@ -87,7 +88,7 @@ static class PlayerApp
                 told = true;
                 tray.ShowBalloonTip(3000, "Resonance Плеер", loading ? "Скачивание идёт дальше. Выйти можно из меню значка" : "Музыка играет дальше. Выйти можно из меню значка", WinForms.ToolTipIcon.None);
             };
-            app.Exit += (s, e) => { YouTubeAudio.Stop(); Engine.Remember(); Engine.SaveLast(true); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
+            app.Exit += (s, e) => { Hotkeys.Stop(); YouTubeAudio.Stop(); Engine.Remember(); Engine.SaveLast(true); Library.Save(); Engine.Stop(); tray.Visible = false; tray.Dispose(); };
             /* место в треке запоминаем и по ходу — на случай, если компьютер выключат, не закрыв плеер */
             DispatcherTimer keep = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
             keep.Tick += (s, e) => { if (Engine.Current != null) { Engine.Remember(); Engine.SaveLast(false); Library.Save(); } };

@@ -2484,6 +2484,7 @@ sealed partial class PlayerWindow : Window
         StackPanel items = new StackPanel();
         items.Children.Add(CascadeMenu.Branch("Где играет", SourceLabel(), SourcePage, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Общие настройки", "", GeneralSettings, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", HotkeySettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Аккаунт Яндекса", "", AccountSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Обновления", Updater.Current.ToString(), UpdateSettings, inset: 30));
         items.Children.Add(Rule());
@@ -2497,6 +2498,20 @@ sealed partial class PlayerWindow : Window
         bool auto = Autostart;
         items.Children.Add(Check("Запускать вместе с Windows (в трее)", auto, () => Autostart = !auto));
         if (Station.LoggedIn) items.Children.Add(Check("Играть Яндекс Музыку в плеере (неофициально)", Library.YmHere, ToggleYmHere));
+        return items;
+    }
+
+    StackPanel HotkeySettings()
+    {
+        var items = new StackPanel { MinWidth = 320 };
+        foreach (string action in Hotkeys.Actions)
+        {
+            string a = action;
+            Combo c = Hotkeys.Get(a);
+            string value = c.Empty ? "не задано" : Hotkeys.Text(c) + (Hotkeys.Broken(a) ? " — занято" : "");
+            items.Children.Add(MenuRow("", Hotkeys.Name(a), value, () => Hotkeys.Capture(this, a), true));
+        }
+        items.Children.Add(Note("Работают везде, даже когда плеер свёрнут в трей. Нажмите на действие, чтобы задать сочетание."));
         return items;
     }
 
@@ -2957,6 +2972,17 @@ sealed partial class PlayerWindow : Window
         string source = now.Source;
         if (source == Engine.Id) Engine.Command(c, v);
         else Task.Run(() => Sources.Command(source, c, v));
+    }
+
+    // сочетание клавиш нажали где угодно в Windows
+    public void Hotkey(string action)
+    {
+        if (action == "playpause") PlayPause();
+        else if (action == "next") { if (now.HasTrack) Send("next", 0); }
+        else if (action == "prev") { if (now.HasTrack) Send("prev", 0); }
+        else if (action == "volup") Wheel(120);
+        else if (action == "voldown") Wheel(-120);
+        else if (action == "like") Rate(true);
     }
 
     void PlayPause()

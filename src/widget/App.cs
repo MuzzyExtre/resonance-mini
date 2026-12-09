@@ -154,6 +154,7 @@ static class App
 
             Sources.Choice = set.Source;
             Sources.Load("widget", null);   // «Авто» начинает с того, что показывали в прошлый раз
+            Hotkeys.Start(w.Hotkey);         // сочетания клавиш для музыки — общие с плеером
             Sources.YouTubeSnap = PlayerLink.YouTubeSnapshot;
             Sources.YouTubeCommand = PlayerLink.SendYouTubeControl;
             PlayerLink.TrackYouTube();
@@ -178,7 +179,7 @@ static class App
             w.SetAutostart = on => { try { Autostart = on; } catch { } };
             w.Quit = () => app.Shutdown();
             w.Hidden = () => tray.ShowBalloonTip(2500, "Resonance Mini", "Плеер в трее — нажмите на значок, чтобы вернуть", WinForms.ToolTipIcon.None);
-            app.Exit += (s, e) => { set.Save(); tray.Visible = false; tray.Dispose(); };
+            app.Exit += (s, e) => { Hotkeys.Stop(); set.Save(); tray.Visible = false; tray.Dispose(); };
 
             /* повторный запуск программы (например, из меню «Пуск») — показать окно */
             Thread waiter = new Thread(() =>

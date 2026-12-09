@@ -793,6 +793,17 @@ sealed partial class MiniWindow : Window
 
     static double Clamp(double v, double lo, double hi) { return Math.Max(lo, Math.Min(hi, v)); }
 
+    // сочетание клавиш нажали где угодно в Windows
+    public void Hotkey(string action)
+    {
+        if (action == "playpause") play.PerformClick();
+        else if (action == "next") Send("next", 0);
+        else if (action == "prev") Send("prev", 0);
+        else if (action == "volup") Wheel(120);
+        else if (action == "voldown") Wheel(-120);
+        else if (action == "like") Rate(true);
+    }
+
     // команда уходит тому, что сейчас показано: колонке или плееру на компьютере
     void Send(string c, double v)
     {
@@ -1433,6 +1444,17 @@ sealed partial class MiniWindow : Window
             }
         }
         else if (page == "source") AddSources(items, linked);
+        else if (page == "keys")
+        {
+            foreach (string action in Hotkeys.Actions)
+            {
+                string a = action;
+                Combo c = Hotkeys.Get(a);
+                string value = c.Empty ? "не задано" : Hotkeys.Text(c) + (Hotkeys.Broken(a) ? " — занято" : "");
+                items.Children.Add(MenuItem(Hotkeys.Name(a) + ":  " + value, null, () => Hotkeys.Capture(this, a)));
+            }
+            items.Children.Add(Note("Работают везде, даже когда виджет скрыт. Нажмите на действие, чтобы задать сочетание."));
+        }
         else if (page == Quick.Wave || page == Quick.Liked || page.StartsWith("pl:") || page == "link") AddWhere(items, page, station);
         else if (page == "playlists") AddPlaylists(items, null);
         else if (page == "settings")
@@ -1444,6 +1466,7 @@ sealed partial class MiniWindow : Window
             items.Children.Add(MenuItem("Обновлять автоматически", autoUpdate, () => { if (SetAutoUpdate != null) SetAutoUpdate(!autoUpdate); }));
             items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
             items.Children.Add(MenuItem("Что нового в версиях", null, () => Updater.ShowChanges(null)));
+            items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", () => MenuPage("keys")));
             items.Children.Add(Rule());
             if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
             else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));
