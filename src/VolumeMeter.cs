@@ -5,9 +5,9 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 
-enum MeterKind { Bar, Wave, Ring }
+enum MeterKind { Bar, Wave }
 
-// шкала громкости: полоса, волна снизу вверх или кольцо. Уровень и цвет меняются плавно
+// Шкала громкости: полоса или волна снизу вверх. Уровень и цвет меняются плавно.
 sealed class VolumeMeter : FrameworkElement
 {
     static DependencyProperty Make(string name, object start, Type type)
@@ -52,26 +52,6 @@ sealed class VolumeMeter : FrameworkElement
             dc.DrawRoundedRectangle(new SolidColorBrush(Track), null, new Rect(0, 0, w, h), h / 2, h / 2);
             if (level > 0) dc.DrawRoundedRectangle(new SolidColorBrush(accent), null, new Rect(0, 0, Math.Max(h, w * level), h), h / 2, h / 2);
         }
-        else if (kind == MeterKind.Ring)
-        {
-            const double thick = 4.5;
-            double r = Math.Min(w, h) / 2 - thick / 2;
-            Point c = new Point(w / 2, h / 2);
-            dc.DrawEllipse(null, new Pen(new SolidColorBrush(Track), thick), c, r, r);
-            Pen pen = new Pen(new SolidColorBrush(accent), thick) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            if (level >= 0.999) dc.DrawEllipse(null, pen, c, r, r);
-            else if (level > 0)
-            {
-                double a = level * Math.PI * 2;
-                StreamGeometry g = new StreamGeometry();
-                using (StreamGeometryContext x = g.Open())
-                {
-                    x.BeginFigure(new Point(c.X, c.Y - r), false, false);
-                    x.ArcTo(new Point(c.X + r * Math.Sin(a), c.Y - r * Math.Cos(a)), new Size(r, r), 0, level > 0.5, SweepDirection.Clockwise, true, false);
-                }
-                dc.DrawGeometry(null, pen, g);
-            }
-        }
         else
         {
             double phase = (double)GetValue(PhaseProperty), top = h * (1 - level);
@@ -96,7 +76,7 @@ sealed class VolumeMeter : FrameworkElement
 }
 
 /* Одно место, где показывается громкость: появляется вместо того, что там было (instead), и уступает место обратно.
-   Полоса выезжает снизу, круглая и «волна» раскрываются на обложке */
+   Полоса выезжает снизу, волна поднимается на обложке. */
 sealed class VolumeFace
 {
     public readonly Grid Root = new Grid { IsHitTestVisible = false, Opacity = 0 };
@@ -104,10 +84,24 @@ sealed class VolumeFace
     public readonly TextBlock Icon, Number;
     readonly FrameworkElement instead;
     readonly MeterKind kind;
-    readonly ScaleTransform zoom = new ScaleTransform(1, 1), beat = new ScaleTransform(1, 1);
     readonly TranslateTransform move = new TranslateTransform(), away = new TranslateTransform();
+    readonly SolidColorBrush digitInk = new SolidColorBrush(Colors.White);
+    readonly SolidColorBrush unitInk = new SolidColorBrush(Colors.White) { Opacity = 0.80 };
+    readonly Run digits;
+    AnimationClock numberMotion;
     bool shown;
     double value = -1;
+
+    public Color NumberColor
+    {
+        set
+        {
+            if (unitInk.Color == value) return;
+            digitInk.ApplyAnimationClock(SolidColorBrush.ColorProperty, null);
+            numberMotion = null;
+            digitInk.Color = unitInk.Color = value;
+        }
+    }
 
     public VolumeFace(MeterKind kind, double size, FrameworkElement instead)
     {
@@ -117,9 +111,13 @@ sealed class VolumeFace
         Number = Ui.Label("", size, Ui.White, FontWeights.SemiBold, Ui.Text);
         Number.TextTrimming = TextTrimming.None;
         Number.VerticalAlignment = VerticalAlignment.Center;
-        Number.RenderTransformOrigin = new Point(0.5, 0.5);
-        Number.RenderTransform = beat;
+        // Постоянная ширина и центральная ось для любого числа цифр.
+        Number.Width = size * 3.1;
+        Number.TextAlignment = TextAlignment.Center;
         Typography.SetNumeralAlignment(Number, FontNumeralAlignment.Tabular);
+        digits = new Run { Foreground = digitInk };
+        Number.Inlines.Add(digits);
+        Number.Inlines.Add(new Run("\u2009%") { FontSize = size * 0.8, FontWeight = FontWeights.Medium, Foreground = unitInk });
         Root.RenderTransformOrigin = new Point(0.5, 0.5);
         if (kind == MeterKind.Bar)
         {
@@ -130,8 +128,6 @@ sealed class VolumeFace
             Icon.Margin = new Thickness(0, 0, 9, 0);
             Meter.Height = 5;
             Meter.VerticalAlignment = VerticalAlignment.Center;
-            Number.TextAlignment = TextAlignment.Right;
-            Number.Width = size * 3.1;   // «100%» — шкала не прыгает
             Root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -140,9 +136,8 @@ sealed class VolumeFace
         }
         else
         {
-            Root.Background = Ui.Brush((byte)(kind == MeterKind.Ring ? 0xB0 : 0x8C), 8, 9, 13);
+            Root.Background = Ui.Brush(0x8C, 8, 9, 13);
             Number.HorizontalAlignment = HorizontalAlignment.Center;
-            if (kind == MeterKind.Ring) { Meter.Width = Meter.Height = 54; Meter.RenderTransformOrigin = new Point(0.5, 0.5); Meter.RenderTransform = zoom; }
             Root.Children.Add(Meter); Root.Children.Add(Number);
         }
         if (instead != null) instead.RenderTransform = away;
@@ -151,35 +146,50 @@ sealed class VolumeFace
     static DoubleAnimation To(double to, double ms, IEasingFunction ease) { return new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease }; }
     static readonly IEasingFunction Out = new CubicEase { EasingMode = EasingMode.EaseOut };
 
+    void ShowNumber(double volume, Color accent)
+    {
+        string text = VolumeScale.Text(volume);
+        string amount = text.Substring(0, text.Length - 1);
+        if (digits.Text == amount) return;
+        digits.Text = amount;
+        // Цвет меняется только у цифр. При быстрой прокрутке переход не начинается заново.
+        if (!shown || numberMotion != null || !SystemParameters.ClientAreaAnimation) return;
+        Color ink = unitInk.Color;
+        if (accent == ink) return;
+        Color tint = ink + (accent - ink) * 0.42f;
+        ColorAnimation flash = new ColorAnimation(tint, ink, TimeSpan.FromMilliseconds(160)) { EasingFunction = Out };
+        AnimationClock clock = flash.CreateClock();
+        clock.Completed += (s, e) =>
+        {
+            if (numberMotion != clock) return;
+            digitInk.Color = ink;
+            digitInk.ApplyAnimationClock(SolidColorBrush.ColorProperty, null);
+            numberMotion = null;
+        };
+        numberMotion = clock;
+        digitInk.Color = tint;
+        digitInk.ApplyAnimationClock(SolidColorBrush.ColorProperty, clock);
+    }
+
     public void Show(double volume, Color accent)
     {
         double level = VolumeScale.Position(volume);   // как на ползунке
         if (Icon != null) Icon.Text = volume <= 0 ? Ui.Mute : level < 0.34 ? "\uE993" : level < 0.67 ? "\uE994" : "\uE995";
-        Number.Text = VolumeScale.Text(volume);
+        ShowNumber(volume, accent);
         if (!shown)
         {
             shown = true;
-            /* волна поднимается со дна, кольцо замыкается с нуля, полоса сразу на своём месте */
+            // Волна поднимается со дна, полоса сразу занимает нужную позицию.
             Meter.Set(kind == MeterKind.Bar ? VolumeScale.Position(value < 0 ? volume : value) : 0, accent, false);
             Meter.Sway(true);
             Ui.Fade(Root, 1, 160);
             if (kind == MeterKind.Bar) move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(9, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = Out });
-            if (kind == MeterKind.Ring)
-            {
-                DoubleAnimation open = new DoubleAnimation(0.7, 1, TimeSpan.FromMilliseconds(320)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 } };
-                zoom.BeginAnimation(ScaleTransform.ScaleXProperty, open); zoom.BeginAnimation(ScaleTransform.ScaleYProperty, open);
-            }
             if (instead != null)
             {
                 instead.IsHitTestVisible = false;
                 Ui.Fade(instead, 0, 130);
                 away.BeginAnimation(TranslateTransform.YProperty, To(-8, 200, Out));
             }
-        }
-        else if (volume != value)
-        {
-            DoubleAnimation hit = new DoubleAnimation(volume > value ? 1.12 : 0.9, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = Out };
-            beat.BeginAnimation(ScaleTransform.ScaleXProperty, hit); beat.BeginAnimation(ScaleTransform.ScaleYProperty, hit);
         }
         Meter.Set(level, accent, true);
         value = volume;
