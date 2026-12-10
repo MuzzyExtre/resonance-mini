@@ -104,6 +104,7 @@ static class PlayerApp
 
             string self = Assembly.GetExecutingAssembly().Location;
             Updater.CleanUp(self);
+            Autostart.Follow(PlayerWindow.RunName, self, "--tray");
             if (updated) tray.ShowBalloonTip(3000, "Resonance Плеер", "Обновлено до версии " + Updater.Current, WinForms.ToolTipIcon.None);
             StartUpdates(app, w, self);
 
@@ -186,6 +187,7 @@ static class PlayerApp
                 catch (Exception e) { error = e.Message; Station.Log("плеер: обновление — " + e.Message); }
                 w.Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    if (error != null) next = DateTime.UtcNow + Updater.Retry;
                     found = r;
                     file = b;
                     if (b != null) return;

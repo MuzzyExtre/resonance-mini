@@ -94,23 +94,7 @@ sealed class Settings
 
 static class App
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ResonanceMini";
-
-    static bool Autostart
-    {
-        get
-        {
-            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null;
-        }
-        set
-        {
-            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
-            {
-                if (value) k.SetValue(RunName, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\"");
-                else k.DeleteValue(RunName, false);
-            }
-        }
-    }
+    const string RunName = "ResonanceMini";
 
     [STAThread]
     static int Main(string[] args)
@@ -175,8 +159,8 @@ static class App
             w.Moved = () => { Point at = w.Home; set.X = at.X; set.Y = at.Y; set.BarOffset = w.BarOffset; set.BarScreen = w.BarScreen; set.Save(); };   // место сохраняется сразу, а не только при выходе
             w.GetAutoUpdate = () => set.AutoUpdate;
             w.SetAutoUpdate = on => { set.AutoUpdate = on; set.Save(); };
-            w.GetAutostart = () => { try { return Autostart; } catch { return false; } };
-            w.SetAutostart = on => { try { Autostart = on; } catch { } };
+            w.GetAutostart = () => Autostart.Get(RunName);
+            w.SetAutostart = on => Autostart.Set(RunName, Assembly.GetExecutingAssembly().Location, "", on);
             w.Quit = () => app.Shutdown();
             w.Hidden = () => tray.ShowBalloonTip(2500, "Resonance Mini", "Плеер в трее — нажмите на значок, чтобы вернуть", WinForms.ToolTipIcon.None);
             app.Exit += (s, e) => { Hotkeys.Stop(); set.Save(); tray.Visible = false; tray.Dispose(); };
@@ -196,6 +180,7 @@ static class App
             Station.Touch();
             Players.Start();
             string self = Assembly.GetExecutingAssembly().Location;
+            Autostart.Follow(RunName, self, "");
             w.OpenPlayer = () => OpenPlayer(w, self);
             w.PlayerExe = Path.Combine(Path.GetDirectoryName(self), PlayerExe);
             w.ToPlayer = line => ToPlayer(Path.Combine(Path.GetDirectoryName(self), PlayerExe), line);
@@ -265,7 +250,8 @@ static class App
         catch { }   // уже закрылась
     }
 
-    /* автообновление: первая проверка через 20 секунд после запуска, дальше раз в 6 часов. Выключено в меню —
+    /* автообновление: первая проверка через 20 секунд после запуска, дальше раз в 6 часов,
+       а если сети не было (так бывает сразу после входа в Windows) — снова через пару минут. Выключено в меню —
        сами не проверяем; «Проверить обновления» работает всегда */
     static void StartUpdates(Application app, MiniWindow w, WinForms.NotifyIcon tray, Settings set, string self)
     {
@@ -279,11 +265,12 @@ static class App
                 Release found = null;
                 byte[] file = null;
                 string error = null;
+                bool failed = false;
                 Version player = null;
                 /* плеер рядом обновляем вместе с виджетом (если он закрыт; открытый обновится сам) */
                 bool open = false;
                 try { player = Updater.Sibling(PlayerExe, Path.Combine(Path.GetDirectoryName(self), PlayerExe), out open); }
-                catch (Exception e) { Station.Log("обновление плеера: " + e.Message); }
+                catch (Exception e) { failed = true; Station.Log("обновление плеера: " + e.Message); }
                 /* плеер открыт и старее релиза — просим его обновиться: он поставит новую версию на стыке треков
                    и продолжит с того же места */
                 if (open) Station.Log("обновление: плеер открыт, прошу его обновиться — " + (PlayerLink.Send("update", 800) ?? "не ответил"));
@@ -293,9 +280,10 @@ static class App
                     found = Updater.Check();
                     if (found != null) file = Updater.Download(found);
                 }
-                catch (Exception e) { error = e.Message; Station.Log("обновление: " + e.Message); }
+                catch (Exception e) { failed = true; error = e.Message; Station.Log("обновление: " + e.Message); }
                 w.Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    if (failed) next = DateTime.UtcNow + Updater.Retry;
                     if (file == null)
                     {
                         Updater.End();

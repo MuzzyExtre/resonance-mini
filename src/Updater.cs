@@ -29,6 +29,7 @@ static class Updater
     public static string Asset = "ResonanceMini.exe";   // какой файл релиза — эта программа
     const int MaxSize = 50 << 20;
     static int busy;
+    public static readonly TimeSpan Retry = TimeSpan.FromMinutes(2);   // не ответила сеть — пробуем снова, а не через 6 часов
 
     const string Pages = "https://github.com/MuzzyExtre/resonance-mini/releases";
 

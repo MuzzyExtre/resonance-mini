@@ -799,8 +799,8 @@ sealed partial class MiniWindow : Window
         if (action == "playpause") play.PerformClick();
         else if (action == "next") Send("next", 0);
         else if (action == "prev") Send("prev", 0);
-        else if (action == "volup") Wheel(120);
-        else if (action == "voldown") Wheel(-120);
+        else if (action == "volup") Wheel(120, true);
+        else if (action == "voldown") Wheel(-120, true);
         else if (action == "like") Rate(true);
     }
 
@@ -948,10 +948,12 @@ sealed partial class MiniWindow : Window
     }
 
     // ---------- громкость колесом и стрелками ----------
-    void Wheel(int delta)
+    // onScreen — меняют не глядя на виджет: показываем внизу экрана. На панели задач обложка мала — там же
+    void Wheel(int delta, bool onScreen = false)
     {
         if (last.Phase != "connected" || volume < 0) return;
         SetVolume(VolumeScale.Step(volume, delta, last.Source.Length == 0));
+        if (onScreen || taskbar) { VolumeOsd.Show(volume); return; }
         volText.Text = VolumeScale.Text(volume);
         Ui.Fade(volPill, 1, 120);
         volHide.Stop(); volHide.Start();
@@ -1444,6 +1446,15 @@ sealed partial class MiniWindow : Window
             }
         }
         else if (page == "source") AddSources(items, linked);
+        else if (page == "volstep")
+        {
+            foreach (int step in VolumeScale.Steps)
+            {
+                int v = step;
+                items.Children.Add(MenuItem(v + "%", VolumeScale.Percent == v, () => VolumeScale.Percent = v));
+            }
+            items.Children.Add(Note("Для колеса мыши, стрелок и горячих клавиш. На тихой громкости, до 5%, шаг в 10 раз мельче (кроме Станции)."));
+        }
         else if (page == "keys")
         {
             foreach (string action in Hotkeys.Actions)
@@ -1467,6 +1478,7 @@ sealed partial class MiniWindow : Window
             items.Children.Add(MenuItem("Проверить обновления (версия " + Updater.Current + ")", null, () => { if (CheckUpdates != null) CheckUpdates(); }));
             items.Children.Add(MenuItem("Что нового в версиях", null, () => Updater.ShowChanges(null)));
             items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", () => MenuPage("keys")));
+            items.Children.Add(CascadeMenu.Branch("Шаг громкости", VolumeScale.Percent + "%", () => MenuPage("volstep")));
             items.Children.Add(Rule());
             if (linked) items.Children.Add(MenuItem("Выйти из аккаунта Яндекса", null, () => Task.Run(() => Station.Logout())));
             else if (Sources.Connecting) items.Children.Add(MenuItem("Отменить вход в Яндекс", null, () => ConnectStation(false)));

@@ -270,7 +270,7 @@ sealed partial class PlayerWindow : Window
         AgainGlyph = "", GearGlyph = "", CloseGlyph = "", PaneGlyph = "", LinkGlyph = "",
         CheckGlyph = "", ClockGlyph = "", DownloadGlyph = "", VideoGlyph = "";
     const double PaneWidth = 316, BarHeight = 104;
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ResonancePlayer";
+    public const string RunName = "ResonancePlayer";
 
     public Action CloseRequested;             // крестик: спрятать в трей или выйти — решает программа
     public Action CheckUpdates, Quit;
@@ -2485,6 +2485,7 @@ sealed partial class PlayerWindow : Window
         items.Children.Add(CascadeMenu.Branch("Где играет", SourceLabel(), SourcePage, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Общие настройки", "", GeneralSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", HotkeySettings, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Шаг громкости", VolumeScale.Percent + "%", VolumeStepSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Аккаунт Яндекса", "", AccountSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Обновления", Updater.Current.ToString(), UpdateSettings, inset: 30));
         items.Children.Add(Rule());
@@ -2495,9 +2496,21 @@ sealed partial class PlayerWindow : Window
     StackPanel GeneralSettings()
     {
         var items = new StackPanel();
-        bool auto = Autostart;
-        items.Children.Add(Check("Запускать вместе с Windows (в трее)", auto, () => Autostart = !auto));
+        bool auto = Autostart.Get(RunName);
+        items.Children.Add(Check("Запускать вместе с Windows (в трее)", auto, () => Autostart.Set(RunName, System.Reflection.Assembly.GetExecutingAssembly().Location, "--tray", !auto)));
         if (Station.LoggedIn) items.Children.Add(Check("Играть Яндекс Музыку в плеере (неофициально)", Library.YmHere, ToggleYmHere));
+        return items;
+    }
+
+    StackPanel VolumeStepSettings()
+    {
+        var items = new StackPanel();
+        foreach (int step in VolumeScale.Steps)
+        {
+            int v = step;
+            items.Children.Add(Check(v + "%", VolumeScale.Percent == v, () => VolumeScale.Percent = v));
+        }
+        items.Children.Add(Note("Для колеса мыши, стрелок и горячих клавиш. На тихой громкости, до 5%, шаг в 10 раз мельче (кроме Станции)."));
         return items;
     }
 
@@ -2555,27 +2568,6 @@ sealed partial class PlayerWindow : Window
         Library.Save();
         LoadView();
         Toast(Library.YmHere ? "Яндекс Музыка играет в плеере" : "Яндекс Музыка в плеере выключена — включится снова, когда нажмёте «играть»", true);
-    }
-
-    static bool Autostart
-    {
-        get
-        {
-            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null; }
-            catch { return false; }
-        }
-        set
-        {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
-                {
-                    if (value) k.SetValue(RunName, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --tray");
-                    else k.DeleteValue(RunName, false);
-                }
-            }
-            catch { }
-        }
     }
 
     // правый клик по треку внизу окна: оценить, поделиться, открыть
@@ -3008,6 +3000,7 @@ sealed partial class PlayerWindow : Window
     {
         if (!now.HasTrack || volume < 0) return;
         Loudness(VolumeScale.Step(volume, delta, now.Source.Length == 0));
+        VolumeOsd.Show(volume);
     }
 
     void Mute()
