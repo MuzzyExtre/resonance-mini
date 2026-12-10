@@ -10,10 +10,10 @@ sealed partial class MiniWindow
     VolumeFace loudLine, loudWave, loudBar, loudNow;
     Color accent = Colors.White;
 
-    void ShowLoudness(bool hotkey)
+    void ShowLoudness(bool hotkey, double from)
     {
         bool seen = IsVisible && Opacity > 0 && login.Visibility != Visibility.Visible;
-        if (hotkey && !(seen && Topmost)) { VolumeOsd.Show(volume, accent); return; }
+        if (hotkey && !(seen && Topmost)) { VolumeOsd.Show(from, volume, accent); return; }
         VolumeFace face = LoudFace();
         if (loudNow != null && loudNow != face) loudNow.Hide();   // вид сменили на ходу
         loudNow = face;
@@ -33,7 +33,7 @@ sealed partial class MiniWindow
             face.Root.HorizontalAlignment = tight ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
             face.Root.Margin = tight ? new Thickness() : new Thickness(10, 0, 8, 0);
         }
-        face.Show(volume, c);
+        face.Show(from, volume, c);
         volHide.Stop(); volHide.Start();
     }
 

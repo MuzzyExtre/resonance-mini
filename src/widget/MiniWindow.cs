@@ -941,8 +941,9 @@ sealed partial class MiniWindow : Window
     void Wheel(int delta, bool hotkey = false)
     {
         if (last.Phase != "connected" || volume < 0) return;
+        double from = volume;
         SetVolume(VolumeScale.Step(volume, delta, last.Source.Length == 0));
-        ShowLoudness(hotkey);
+        ShowLoudness(hotkey, from);
     }
 
     void SetVolume(double v)

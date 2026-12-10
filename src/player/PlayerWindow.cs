@@ -3006,8 +3006,9 @@ sealed partial class PlayerWindow : Window
     void WheelAnywhere(int delta)
     {
         if (!now.HasTrack || volume < 0) return;
+        double from = volume;
         Wheel(delta);
-        if (!IsActive) VolumeOsd.Show(volume, Gold.Color);
+        if (!IsActive) VolumeOsd.Show(from, volume, Gold.Color);
     }
 
     void Mute()
