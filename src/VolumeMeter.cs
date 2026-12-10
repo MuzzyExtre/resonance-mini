@@ -81,7 +81,7 @@ sealed class VolumeMeter : FrameworkElement
             dc.Pop();
             return;
         }
-        double top = h * (1 - at), swing = (1.5 + 2.3 * splash) * Math.Min(1, Math.Min(at, 1 - at) * 10);   // у дна и у края волна стихает
+        double top = h * (1 - at), swing = h / 68 * (1.5 + 2.3 * splash) * Math.Min(1, Math.Min(at, 1 - at) * 10);   // у дна и у края волна стихает
         Color body = Ui.Deep(accent, 0.72);
         dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(0x70, accent.R, accent.G, accent.B)), null, Wave(w, h, top - swing * 0.6, swing, phaseBack));
         dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(0xD8, body.R, body.G, body.B)), null, Wave(w, h, top, swing, -phase));

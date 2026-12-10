@@ -29,6 +29,8 @@ sealed class Snapshot
     public string Source = "";   // "" — Станция, иначе приложение-плеер на компьютере
     public bool Playing, HasTrack, HasNext, HasPrev;
     public bool CanRate, Liked, Disliked;   // трек из Яндекс Музыки: можно лайкнуть, поделиться, открыть
+    public bool RatePending;                // номер трека ещё ищется, но, судя по прошлому, оценить его будет можно
+    public string Known = "";               // номер трека, если плеер сообщил его сам
     public double Duration, Progress, Volume;
     public int LinkLeft, Seq;
 }
@@ -104,7 +106,9 @@ static partial class Station
         if (errors == SslPolicyErrors.None) return true;
         string host = trustHost;
         HttpWebRequest r = sender as HttpWebRequest;
-        return host != null && r != null && r.RequestUri.Host == host;
+        if (host == null || r == null || r.RequestUri.Host != host) return false;
+        string thumb = trustThumb;
+        return thumb == null || SameCert(cert, thumb);
     }
 
     // ---------- JSON ----------
@@ -426,7 +430,7 @@ static partial class Station
 
     static void Run()
     {
-        int fails = 0;
+        WatchNetwork();
         while (true)
         {
             bool linked;
@@ -441,27 +445,24 @@ static partial class Station
             }
             lock (sync) if (xToken != null) phase = "search";
             fails++;
-            wake.WaitOne(Math.Min(30000, 2000 * fails));
+            wake.WaitOne(Pause());
         }
     }
 
     static void Connect()
     {
         lock (sync) phase = "search";
-        IList devs = Get(Api("https://quasar.yandex.net/glagol/device_list"), "devices") as IList;
+        IList devs = Devices();
         if (devs == null || devs.Count == 0) throw new Exception("к аккаунту не привязано ни одной колонки");
-        List<Mdns.Found> found = Mdns.Browse("_yandexio._tcp.local", 2500);
-        Dictionary<string, object> dev = null;
-        Mdns.Found where = null;
-        foreach (object o in devs)
-        {
-            Dictionary<string, object> d = Obj(o);
-            foreach (Mdns.Found f in found)
-            {
-                if (f.DeviceId != Str(d, "id")) continue;
-                if (dev == null || f.DeviceId == savedDevice) { dev = d; where = f; }
-            }
-        }
+        Mdns.Found where;
+        Dictionary<string, object> dev = Direct(devs, out where);
+        if (dev == null)
+            foreach (Mdns.Found f in Mdns.Browse("_yandexio._tcp.local", 2500))
+                foreach (object o in devs)
+                {
+                    Dictionary<string, object> d = Obj(o);
+                    if (f.DeviceId == Str(d, "id") && (dev == null || f.DeviceId == savedDevice)) { dev = d; where = f; }
+                }
         if (dev == null) throw new Exception("колонка не найдена в домашней сети");
         Dictionary<string, object> tk = Api("https://quasar.yandex.net/glagol/token?device_id=" + Uri.EscapeDataString(Str(dev, "id")) +
             "&platform=" + Uri.EscapeDataString(Str(dev, "platform")));
@@ -476,6 +477,7 @@ static partial class Station
             if (!ws.ConnectAsync(new Uri("wss://" + where.Host + ":" + where.Port + "/"), CancellationToken.None).Wait(8000))
                 throw new Exception("колонка не отвечает");
             lock (sync) { socket = ws; phase = "connected"; note = ""; savedDevice = devId; }
+            fails = 0;
             Save();
             Dictionary<string, object> hello = new Dictionary<string, object>();
             hello["command"] = "softwareVersion";
@@ -694,7 +696,7 @@ static partial class Station
 
     // ---------- Яндекс Музыка: лайки, дизлайки, ссылка на трек ----------
     // у треков Музыки числовой id; у радио и прочего — нет, их не оценить и не открыть
-    static bool IsTrackId(string id) { return id != null && Regex.IsMatch(id, "^[0-9]{1,12}$"); }
+    public static bool IsTrackId(string id) { return id != null && Regex.IsMatch(id, "^[0-9]{1,12}$"); }
 
     static string Uid()
     {
@@ -782,28 +784,40 @@ static partial class Station
     // ищем его там и берём только точное совпадение, чтобы не лайкнуть что-то другое
     sealed class Hit { public string Id; public double Duration; }
     static readonly Dictionary<string, List<Hit>> matches = new Dictionary<string, List<Hit>>();
-    static readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();   // идёт поиск или не удался
+    static readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();   // до какого времени не спрашиваем: идёт поиск или не удался
 
-    // null — не вошли, трек не из Музыки или ответа ещё нет (поиск идёт в фоне)
-    public static string Match(string title, string artist, double duration)
+    static readonly Dictionary<string, int> missed = new Dictionary<string, int>();            // сколько раз подряд не удался
+    static string matchKey = "";
+    static DateTime matchAt;
+
+    // null — не вошли, трек не из Музыки или ответа ещё нет (поиск идёт в фоне: pending)
+    public static string Match(string title, string artist, double duration, out bool pending)
     {
+        pending = false;
         lock (sync) if (xToken == null) return null;
         string t = Plain(title), a = Plain(artist);
         if (t.Length == 0 || a.Length == 0) return null;
         string key = a + "|" + t;
         List<Hit> hits;
+        double since;
         lock (matches)
         {
+            if (matchKey != key) { matchKey = key; matchAt = DateTime.UtcNow; }
+            since = (DateTime.UtcNow - matchAt).TotalSeconds;
             if (!matches.TryGetValue(key, out hits))
             {
-                DateTime when;
-                if (asked.TryGetValue(key, out when) && (DateTime.UtcNow - when).TotalSeconds < 30) return null;
-                asked[key] = DateTime.UtcNow;
+                pending = since < 10;
+                DateTime until;
+                if (asked.TryGetValue(key, out until) && DateTime.UtcNow < until) return null;
+                asked[key] = DateTime.UtcNow.AddSeconds(30);   // пока идёт этот поиск, второй не начинаем
                 Task.Run(() => Search(key, artist + " " + title, t, a));
                 return null;
             }
         }
-        return Closest(hits, duration);
+        string id = Closest(hits, duration);
+        /* браузер присылает длительность чуть позже названия — первые секунды она бывает от прошлого трека */
+        pending = id == null && hits.Count > 0 && since < 4;
+        return id;
     }
 
     /* та же песня бывает в нескольких версиях — берём ближайшую по длительности, не дальше трёх секунд */
@@ -843,11 +857,22 @@ static partial class Station
                 }
             lock (matches)
             {
-                if (matches.Count > 500) { matches.Clear(); asked.Clear(); }
+                if (matches.Count > 500) { matches.Clear(); asked.Clear(); missed.Clear(); }
                 matches[key] = hits;
+                missed.Remove(key);
             }
         }
-        catch (Exception e) { Report("Музыка: " + e.Message); }
+        catch (Exception e)
+        {
+            Report("Музыка: " + e.Message);
+            lock (matches)
+            {
+                int n;
+                missed.TryGetValue(key, out n);
+                missed[key] = n + 1;
+                asked[key] = DateTime.UtcNow.AddSeconds(Math.Min(30, 2 << Math.Min(n, 4)));   // 2, 4, 8… до 30 секунд
+            }
+        }
     }
 
     // без регистра, знаков препинания и разницы между «е» и «ё»

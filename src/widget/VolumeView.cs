@@ -1,13 +1,15 @@
 // Громкость в самом виджете — у каждого вида своя: в классическом шкала встаёт на место полосы позиции, в мини
-// и оверлее обложку заполняет волна, на панели задач шкала сменяет название.
+// и оверлее обложку заполняет волна, на панели задач — линия снизу, а процент вместо исполнителя.
 // Самого виджета не видно (скрыт в трей или под другими окнами) — окошко внизу экрана
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 
 sealed partial class MiniWindow
 {
     VolumeFace loudLine, loudWave, loudBar, loudNow;
+    TextBlock loudWord;
     Color accent = Colors.White;
 
     void ShowLoudness(bool hotkey, double from)
@@ -20,18 +22,11 @@ sealed partial class MiniWindow
         Color c = accent;
         if (face == loudBar)
         {
-            SolidColorBrush ink = barLight ? Ui.Brush(255, 0x14, 0x16, 0x1C) : Brushes.White;
-            face.Icon.Foreground = ink;
-            face.NumberColor = ink.Color;
-            face.Meter.Track = barLight ? Color.FromArgb(0x30, 0, 0, 0) : Color.FromArgb(0x38, 255, 255, 255);
+            face.NumberColor = barLight ? Color.FromRgb(0x14, 0x16, 0x1C) : Colors.White;
+            loudWord.Foreground = barArtist.Foreground;
+            loudWord.Visibility = barSecond.ActualWidth < 92 ? Visibility.Collapsed : Visibility.Visible;   // узкая полоса — один процент
+            face.Meter.Track = barLight ? Color.FromArgb(0x2C, 0, 0, 0) : Color.FromArgb(0x30, 255, 255, 255);
             if (barLight) c = Ui.Deep(accent, 0.6);
-            /* узкая полоса: сначала уходит значок, потом шкала, процент остаётся */
-            double room = barWords.ActualWidth;
-            face.Icon.Visibility = room < 100 ? Visibility.Collapsed : Visibility.Visible;
-            bool tight = room < 64;
-            face.Meter.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
-            face.Root.HorizontalAlignment = tight ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
-            face.Root.Margin = tight ? new Thickness() : new Thickness(10, 0, 8, 0);
         }
         face.Show(from, volume, c);
         volHide.Stop(); volHide.Start();
@@ -49,16 +44,22 @@ sealed partial class MiniWindow
         if (taskbar && bar != null)
         {
             if (loudBar != null) return loudBar;
-            loudBar = new VolumeFace(MeterKind.Bar, 12, barWords);
-            loudBar.Root.UseLayoutRounding = true;
-            loudBar.Icon.Width = 18;
-            loudBar.Icon.LineHeight = 18;
-            loudBar.Icon.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-            loudBar.Icon.TextAlignment = TextAlignment.Center;
-            // Середина рисунка динамика ниже середины строки шрифта.
-            loudBar.Icon.RenderTransform = new TranslateTransform(0, -1.5);
-            Grid.SetColumn(loudBar.Root, 1);
-            ((Grid)barWords.Parent).Children.Add(loudBar.Root);
+            loudBar = new VolumeFace(MeterKind.Bar, 11, barArtist, null, 6);
+            loudBar.Icon.Visibility = Visibility.Collapsed;
+            loudBar.Number.Width = double.NaN;
+            loudWord = Ui.Label("Громкость", 11, Ui.Dim, FontWeights.Normal, Ui.Text);
+            loudWord.Margin = new Thickness(0, 0, 5, 0);
+            loudWord.VerticalAlignment = VerticalAlignment.Center;
+            loudBar.Root.HorizontalAlignment = HorizontalAlignment.Left;
+            loudBar.Root.Children.Add(loudWord);
+            barSecond.Children.Add(loudBar.Root);
+            /* сама шкала — тонкая линия по нижнему краю всей полосы, как у значков программ на панели задач */
+            loudBar.Root.Children.Remove(loudBar.Meter);
+            loudBar.Meter.Height = 2;
+            loudBar.Meter.VerticalAlignment = VerticalAlignment.Bottom;
+            loudBar.Meter.Margin = new Thickness(6, 0, 6, 1);
+            loudBar.Meter.SetBinding(OpacityProperty, new Binding("Opacity") { Source = loudBar.Root });
+            bar.Children.Add(loudBar.Meter);
             return loudBar;
         }
         if (mini || overlay)

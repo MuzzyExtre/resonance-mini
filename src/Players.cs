@@ -19,7 +19,7 @@ static class Players
 {
     sealed class Player
     {
-        public string App = "", Title = "", Artist = "", Cover = "";
+        public string App = "", Title = "", Artist = "", Cover = "", Known = "";
         public bool Playing, HasNext, HasPrev;
         public double Duration, Start, Position, Rate = 1, Volume = -1;
         public DateTime At;                 // когда плеер сообщил позицию
@@ -114,6 +114,7 @@ static class Players
         GlobalSystemMediaTransportControlsSessionPlaybackInfo info = s.GetPlaybackInfo();
         GlobalSystemMediaTransportControlsSessionTimelineProperties line = s.GetTimelineProperties();
         Player p = new Player { App = s.SourceAppUserModelId, Session = s, Title = m.Title, Artist = m.Artist ?? "" };
+        if (IsResonance(p.App)) p.Known = KnownId(m.Genres);
         p.Playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
         p.HasNext = info.Controls.IsNextEnabled;
         p.HasPrev = info.Controls.IsPreviousEnabled;
@@ -137,6 +138,17 @@ static class Players
             if (art != null) { p.Art = art; p.Cover = "local:" + Hash(art) + ":" + p.App; }
         }
         return p;
+    }
+
+    /* плеер Resonance кладёт номер трека Яндекса в «жанр» карточки Windows: он приходит вместе с названием,
+       и лайк с дизлайком видны сразу, без поиска. На экране жанр Windows не показывает */
+    public const string IdMark = "resonance-ym:";
+    internal static string KnownId(IEnumerable<string> genres)
+    {
+        if (genres != null)
+            foreach (string g in genres)
+                if (g != null && g.StartsWith(IdMark, StringComparison.Ordinal) && Station.IsTrackId(g.Substring(IdMark.Length))) return g.Substring(IdMark.Length);
+        return "";
     }
 
     static byte[] ReadArt(IRandomAccessStreamReference thumbnail)
@@ -215,7 +227,7 @@ static class Players
             {
                 Source = p.App, Phase = "connected", Name = Title(p.App), HasTrack = true, Playing = p.Playing,
                 Id = "local:" + p.App + ":" + p.Artist + ":" + p.Title, Title = p.Title,
-                Artist = p.Artist.Length > 0 ? p.Artist : Title(p.App), Cover = p.Cover,
+                Artist = p.Artist.Length > 0 ? p.Artist : Title(p.App), Cover = p.Cover, Known = p.Known,
                 Duration = p.Duration, Progress = pos, Volume = p.Volume, HasNext = p.HasNext, HasPrev = p.HasPrev
             };
         }
@@ -449,6 +461,8 @@ static class Sources
         Save(false, true);
     }
 
+    static readonly HashSet<string> rateable = new HashSet<string>();   // где прошлый трек нашёлся в Яндекс Музыке
+
     // вызывается только из потока окна
     public static Snapshot Snap()
     {
@@ -456,8 +470,12 @@ static class Sources
         /* трек в браузере нашёлся в Яндекс Музыке — его можно лайкнуть и им поделиться */
         if (s.Source.Length > 0 && Players.MayPlayYandexMusic(s.Source))
         {
-            string id = Station.Match(s.Title, s.Artist == s.Name ? "" : s.Artist, s.Duration);
-            if (id != null) Station.Mark(s, id);
+            bool pending = false;
+            string id = s.Known.Length > 0 && Station.LoggedIn ? s.Known : Station.Match(s.Title, s.Artist == s.Name ? "" : s.Artist, s.Duration, out pending);
+            if (id != null) { Station.Mark(s, id); rateable.Add(s.Source); }
+            /* здесь играет Яндекс Музыка — значки оценки не убираем на время поиска. Ролик в браузере их не получит */
+            else if (pending) s.RatePending = rateable.Contains(s.Source);
+            else rateable.Remove(s.Source);
         }
         return s;
     }

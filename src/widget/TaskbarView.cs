@@ -31,7 +31,7 @@ sealed partial class MiniWindow
     Point floating;                // где стояло окно в обычном виде — туда и вернётся
     Grid bar;
     Border barHover;
-    StackPanel barWords;
+    Grid barSecond;                // вторая строка: исполнитель, а пока меняют громкость — она
     ImageBrush barArt;
     TextBlock barNote, barTitle, barArtist;
     IconButton barPrev, barPlay, barNext, barLike, barDislike;
@@ -203,10 +203,12 @@ sealed partial class MiniWindow
         art.Children.Add(new Rectangle { RadiusX = 6, RadiusY = 6, Fill = barArt });
         row.Children.Add(art);
 
-        StackPanel words = barWords = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 1) };
+        StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 1) };
         barTitle = Ui.Label("", 12, Ui.White, FontWeights.SemiBold, Ui.Text);
         barArtist = Ui.Label("", 11, Ui.Dim, FontWeights.Normal, Ui.Text);
-        words.Children.Add(barTitle); words.Children.Add(barArtist);
+        barSecond = new Grid();
+        barSecond.Children.Add(barArtist);
+        words.Children.Add(barTitle); words.Children.Add(barSecond);
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
 
@@ -270,9 +272,9 @@ sealed partial class MiniWindow
         barPlay.Glyph = track && s.Playing ? Ui.Pause : Ui.Play;
         bool can = track && s.CanRate;
         bool fresh = s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5;
-        bool loved = can && (fresh ? rateLike : s.Liked), hated = can && (fresh ? rateDislike : s.Disliked);
+        bool loved = fresh ? rateLike : can && s.Liked, hated = fresh ? rateDislike : can && s.Disliked;
         liked = loved; disliked = hated;   // по ним Rate решает, поставить оценку или снять
-        barLike.Visibility = barDislike.Visibility = can && rates != "hide" ? Visibility.Visible : Visibility.Collapsed;
+        barLike.Visibility = barDislike.Visibility = (can || track && s.RatePending) && rates != "hide" ? Visibility.Visible : Visibility.Collapsed;
         ShowBarRates();
         barLike.Glyph = loved ? Ui.HeartFill : Ui.Heart;
         if (!track) { barArt.ImageSource = null; barNote.Visibility = Visibility.Visible; }

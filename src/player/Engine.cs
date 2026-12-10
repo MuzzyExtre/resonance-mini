@@ -505,6 +505,8 @@ static partial class Engine
             u.MusicProperties.Title = current.Title;
             u.MusicProperties.Artist = current.Artist;
             u.MusicProperties.AlbumTitle = current.Album;
+            string ym = current.Local ? Downloads.YandexId(current.Location) : current.Id;
+            if (Station.IsTrackId(ym)) u.MusicProperties.Genres.Add(Players.IdMark + ym);   // виджету: оценка без поиска
             if (artRef != null) u.Thumbnail = artRef;
             u.Update();
             Timeline(-1);

@@ -825,6 +825,7 @@ sealed partial class MiniWindow : Window
         if (volume < 0 || (DateTime.UtcNow - volAt).TotalSeconds > 1.5) volume = s.Volume;
         ShowState(s);
         last = s;
+        RateLater();
     }
 
     void ShowState(Snapshot s)
@@ -897,8 +898,10 @@ sealed partial class MiniWindow : Window
         bool can = s.HasTrack && s.CanRate;
         liked = s.Liked; disliked = s.Disliked;
         if (s.Id == rateId && (DateTime.UtcNow - rateAt).TotalSeconds < 5) { liked = rateLike; disliked = rateDislike; }
+        bool soon = s.HasTrack && !can && s.RatePending;   // номер ищется: оценку уже можно нажать, ссылке только держим место
+        share.Visibility = openIcon.Visibility = can ? Visibility.Visible : soon ? Visibility.Hidden : Visibility.Collapsed;
+        can |= soon;
         Visibility v = can ? Visibility.Visible : Visibility.Collapsed;
-        share.Visibility = openIcon.Visibility = v;
         /* в мини-виде место под лайк и дизлайк остаётся и без них, чтобы плей не прыгал */
         like.Visibility = dislike.Visibility = rates == "hide" ? Visibility.Collapsed : !can && Compact ? Visibility.Hidden : v;
         like.Glyph = liked ? Ui.HeartFill : Ui.Heart;
@@ -998,13 +1001,44 @@ sealed partial class MiniWindow : Window
     }
 
     // ---------- лайк, дизлайк, ссылка ----------
-    void Rate(bool isLike)
+    // оценку нажали, пока номер трека ещё ищется: запоминаем её и ставим, как только он найдётся
+    string laterTrack;
+    bool laterLike;
+
+    static string TrackKey(Snapshot s) { return s.Source + "|" + s.Artist + "|" + s.Title; }
+
+    void RateLater()
     {
-        if (!last.HasTrack || !last.CanRate) return;
+        if (laterTrack == null || (last.RatePending && laterTrack == TrackKey(last))) return;
+        bool same = laterTrack == TrackKey(last);
+        laterTrack = null;
+        if (same && last.CanRate)
+        {
+            if (laterLike && last.Liked) { rateAt = DateTime.MinValue; ShowState(last); Toast("Уже в «Мне нравится»", true); }
+            else Rate(laterLike, true);
+            return;
+        }
+        rateAt = DateTime.MinValue;
+        ShowState(last);
+        Toast(same ? "Трек не нашёлся в Яндекс Музыке" : "Трек сменился — оценка не поставлена", false);
+    }
+
+    // sure — поставить, а не переключить
+    void Rate(bool isLike, bool sure = false)
+    {
+        if (!last.HasTrack) return;
+        if (!last.CanRate)
+        {
+            if (!last.RatePending) return;
+            laterTrack = TrackKey(last); laterLike = isLike;
+            rateId = last.Id; rateLike = isLike; rateDislike = !isLike; rateAt = DateTime.UtcNow.AddSeconds(10);   // поиск длится не дольше
+            ShowState(last);
+            return;
+        }
         string id = last.Id, source = last.Source;
         /* лайк снимает дизлайк и наоборот — как в самой Музыке */
-        bool nl = isLike ? !liked : !disliked ? false : liked;
-        bool nd = isLike ? (!liked ? false : disliked) : !disliked;
+        bool nl = sure ? isLike : isLike ? !liked : !disliked ? false : liked;
+        bool nd = sure ? !isLike : isLike ? (!liked ? false : disliked) : !disliked;
         bool on = isLike ? nl : nd;
         rateId = id; rateLike = nl; rateDislike = nd; rateAt = DateTime.UtcNow;
         ShowRate(last);
@@ -1516,7 +1550,7 @@ sealed partial class MiniWindow : Window
         List<string> apps = Players.Apps();
         if (PlayerLink.YouTubeSnapshot() != null && !apps.Contains(YouTubeMusic.Source)) apps.Insert(0, YouTubeMusic.Source);
         items.Children.Add(SourceItem("Авто — что включили последним", Sources.Auto, choice));
-        if (linked) items.Children.Add(SourceItem("Яндекс Станция", Sources.StationOnly, choice));
+        items.Children.Add(SourceItem(linked ? "Яндекс Станция" : "Яндекс Станция — войти…", Sources.StationOnly, choice));
         foreach (string app in apps) items.Children.Add(SourceItem(Players.Title(app), app, choice));
         /* выбранный плеер сейчас закрыт — оставляем его в списке, чтобы выбор было видно */
         if (choice != Sources.Auto && choice != Sources.StationOnly && !apps.Contains(choice))
@@ -1550,6 +1584,12 @@ sealed partial class MiniWindow : Window
         {
             Sources.Choice = value;
             if (SourceChanged != null) SourceChanged(value);
+            /* выбрали Станцию — подключаемся сразу; ещё не вошли — показываем код, а после входа она уже выбрана */
+            if (value == Sources.StationOnly)
+            {
+                if (!Sources.Linked(Station.Snap())) { ConnectStation(true); return; }
+                Station.Nudge();
+            }
             Apply(Sources.Snap());
         });
     }

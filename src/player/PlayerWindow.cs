@@ -2426,7 +2426,8 @@ sealed partial class PlayerWindow : Window
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
         items.Children.Add(Check("Авто — что включили последним", choice == Sources.Auto, () => Choose(Sources.Auto)));
         items.Children.Add(Check("Этот плеер — своя музыка", choice == Sources.Own, () => Choose(Sources.Own)));
-        if (linked) items.Children.Add(Check(Speaker(st.Name), choice == Sources.StationOnly, () => Choose(Sources.StationOnly)));
+        items.Children.Add(linked ? Check(Speaker(st.Name), choice == Sources.StationOnly, () => Choose(Sources.StationOnly))
+            : Item("Яндекс Станция — войти…", () => { Choose(Sources.StationOnly); Go("login"); }, true));
         if (YouTubeSnapshot() != null || choice == YouTubeMusic.Source)
             items.Children.Add(Check(YouTubeMusic.Name, choice == YouTubeMusic.Source, () => Choose(YouTubeMusic.Source)));
         List<string> apps = Players.Apps();
@@ -2467,7 +2468,7 @@ sealed partial class PlayerWindow : Window
         Sources.Choice = value;
         Library.Source = value;
         if (value == Sources.Own) Library.Target = "here";
-        else if (value == Sources.StationOnly) Library.Target = "station";
+        else if (value == Sources.StationOnly) { Library.Target = "station"; Station.Nudge(); }
         Library.Save();
         Refresh();
         if (view.StartsWith("ym:")) FillActions();
