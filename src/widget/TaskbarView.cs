@@ -31,6 +31,7 @@ sealed partial class MiniWindow
     Point floating;                // где стояло окно в обычном виде — туда и вернётся
     Grid bar;
     Border barHover;
+    StackPanel barWords;
     ImageBrush barArt;
     TextBlock barNote, barTitle, barArtist;
     IconButton barPrev, barPlay, barNext, barLike, barDislike;
@@ -202,7 +203,7 @@ sealed partial class MiniWindow
         art.Children.Add(new Rectangle { RadiusX = 6, RadiusY = 6, Fill = barArt });
         row.Children.Add(art);
 
-        StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 1) };
+        StackPanel words = barWords = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 1) };
         barTitle = Ui.Label("", 12, Ui.White, FontWeights.SemiBold, Ui.Text);
         barArtist = Ui.Label("", 11, Ui.Dim, FontWeights.Normal, Ui.Text);
         words.Children.Add(barTitle); words.Children.Add(barArtist);

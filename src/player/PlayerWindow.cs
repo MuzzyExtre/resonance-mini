@@ -2972,8 +2972,8 @@ sealed partial class PlayerWindow : Window
         if (action == "playpause") PlayPause();
         else if (action == "next") { if (now.HasTrack) Send("next", 0); }
         else if (action == "prev") { if (now.HasTrack) Send("prev", 0); }
-        else if (action == "volup") Wheel(120);
-        else if (action == "voldown") Wheel(-120);
+        else if (action == "volup") WheelAnywhere(120);
+        else if (action == "voldown") WheelAnywhere(-120);
         else if (action == "like") Rate(true);
     }
 
@@ -3000,7 +3000,14 @@ sealed partial class PlayerWindow : Window
     {
         if (!now.HasTrack || volume < 0) return;
         Loudness(VolumeScale.Step(volume, delta, now.Source.Length == 0));
-        VolumeOsd.Show(volume);
+    }
+
+    // горячая клавиша: работают в другом окне — громкость видна внизу экрана
+    void WheelAnywhere(int delta)
+    {
+        if (!now.HasTrack || volume < 0) return;
+        Wheel(delta);
+        if (!IsActive) VolumeOsd.Show(volume, Gold.Color);
     }
 
     void Mute()

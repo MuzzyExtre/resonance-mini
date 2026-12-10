@@ -38,7 +38,7 @@ sealed partial class MiniWindow : Window
     Backdrop under;                // null — композиция недоступна, размыт весь прямоугольник окна и углы прямые
     IntPtr hwnd;
     TopKeeper keeper;
-    readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, volText, openIcon, toastGlyph, toastText;
+    readonly TextBlock title, artist, tCur, tDur, loginLine, loginLink, loginState, artGlyph, openIcon, toastGlyph, toastText;
     readonly IconButton prev, play, next, more, moreLogin, like, dislike, share, sound;
     readonly SeekBar seek;
     readonly StackPanel controls, actions;
@@ -63,7 +63,7 @@ sealed partial class MiniWindow : Window
     bool Compact { get { return mini || overlay; } }
     bool Folding { get { return overlay && login.Visibility != Visibility.Visible; } }   // экран входа — обычное окно
     readonly Grid progressRow;
-    readonly Border volPill, toast;
+    readonly Border toast;
     readonly DispatcherTimer poll, volHide, toastHide;
     readonly ScaleTransform zoom = new ScaleTransform(1, 1);
 
@@ -177,16 +177,6 @@ sealed partial class MiniWindow : Window
         RenderOptions.SetBitmapScalingMode(artA, BitmapScalingMode.HighQuality);
         RenderOptions.SetBitmapScalingMode(artB, BitmapScalingMode.HighQuality);
         artBox.Children.Add(artA); artBox.Children.Add(artB);
-        volPill = new Border { CornerRadius = new CornerRadius(12), Background = Ui.Brush(0xB8, 0, 0, 0), Opacity = 0, IsHitTestVisible = false };
-        StackPanel vp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        TextBlock vIcon = Ui.Label(Ui.Volume, 18, Ui.White, FontWeights.Normal, Ui.Icons);
-        vIcon.HorizontalAlignment = HorizontalAlignment.Center;
-        volText = Ui.Label("", 13, Ui.White, FontWeights.SemiBold, Ui.Text);
-        volText.HorizontalAlignment = HorizontalAlignment.Center;
-        volText.Margin = new Thickness(0, 3, 0, 0);
-        vp.Children.Add(vIcon); vp.Children.Add(volText);
-        volPill.Child = vp;
-        artBox.Children.Add(volPill);
         player.Children.Add(artBox);
 
         Grid text = textBox = new Grid();
@@ -452,7 +442,7 @@ sealed partial class MiniWindow : Window
         poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         poll.Tick += (s, e) => { RefreshSources(); Tick(); };
         volHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
-        volHide.Tick += (s, e) => { volHide.Stop(); Ui.Fade(volPill, 0, 250); };
+        volHide.Tick += (s, e) => HideLoudness();
         toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
         toastHide.Tick += (s, e) => { toastHide.Stop(); Ui.Fade(toast, 0, 300); };
         LayoutGlow();
@@ -948,15 +938,11 @@ sealed partial class MiniWindow : Window
     }
 
     // ---------- громкость колесом и стрелками ----------
-    // onScreen — меняют не глядя на виджет: показываем внизу экрана. На панели задач обложка мала — там же
-    void Wheel(int delta, bool onScreen = false)
+    void Wheel(int delta, bool hotkey = false)
     {
         if (last.Phase != "connected" || volume < 0) return;
         SetVolume(VolumeScale.Step(volume, delta, last.Source.Length == 0));
-        if (onScreen || taskbar) { VolumeOsd.Show(volume); return; }
-        volText.Text = VolumeScale.Text(volume);
-        Ui.Fade(volPill, 1, 120);
-        volHide.Stop(); volHide.Start();
+        ShowLoudness(hotkey);
     }
 
     void SetVolume(double v)
@@ -1380,14 +1366,14 @@ sealed partial class MiniWindow : Window
         art.Opacity = 0; g.Opacity = 0;
         Ui.Fade(art, 1, 450); Ui.Fade(g, 1, 650);
         artFront = !artFront;
-        seek.Accent = Ui.AccentOf(img);
+        seek.Accent = accent = Ui.AccentOf(img);
     }
 
     void ClearCover()
     {
         BarCover(null);
         Ui.Fade(artA, 0, 300); Ui.Fade(artB, 0, 300); Ui.Fade(glowA, 0, 400); Ui.Fade(glowB, 0, 400);
-        seek.Accent = Colors.White;
+        seek.Accent = accent = Colors.White;
     }
 
     // ---------- меню ----------

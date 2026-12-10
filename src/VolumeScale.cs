@@ -53,8 +53,9 @@ static class VolumeScale
         return Math.Round(position * position, wholePercent ? 2 : 3);
     }
 
+    // целыми процентами; пока хоть что-то слышно — не «0%»
     public static string Text(double volume)
     {
-        return (Math.Max(0, volume) * 100).ToString("0.#") + "%";
+        return (volume <= 0 ? 0 : Math.Max(1, (int)Math.Round(volume * 100, MidpointRounding.AwayFromZero))) + "%";
     }
 }
