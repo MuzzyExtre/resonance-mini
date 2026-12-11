@@ -62,7 +62,8 @@ sealed partial class PlayerWindow
         return ready ? "ok" : "ask";
     }
 
-    void RemotePlay(string kind, string arg, MusicLink link)
+    // at — с какой секунды первый трек (ссылка с другого устройства)
+    void RemotePlay(string kind, string arg, MusicLink link, double at = 0)
     {
         if (!Library.YmHere)
         {
@@ -88,7 +89,8 @@ sealed partial class PlayerWindow
                 if (got != null) foreach (Song s in got) if (s.Available) here.Add(s);
                 if (here.Count == 0) { Toast("Яндекс Музыка не дала треки — попробуйте ещё раз", false); return; }
                 Engine.Context = "";
-                Engine.Play(here, Library.Shuffle ? new Random().Next(here.Count) : 0);
+                if (at >= 1) Engine.PlayAt(here, 0, at);
+                else Engine.Play(here, Library.Shuffle ? new Random().Next(here.Count) : 0);
                 Toast(kind == "list" && arg == "3" ? "Включаю «Мне нравится»" : "Включаю: " + Count(here.Count), true);
             }));
         });

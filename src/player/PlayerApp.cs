@@ -112,6 +112,7 @@ static class PlayerApp
             Players.Start();
             PlayerLink.Serve(w.Remote);   // виджет просит включить музыку здесь и меняет громкость
             Come(w, was);
+            w.StartNet();   // управление с телефона, если включено в настройках
             OpenFiles(w, files.ToArray());
             app.Run();
         }

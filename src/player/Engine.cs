@@ -173,6 +173,21 @@ static partial class Engine
         Start(context[index]);
     }
 
+    // список с выбранного трека и сразу с нужного места (ссылка с другого устройства)
+    public static void PlayAt(IList<Song> songs, int index, double position)
+    {
+        Play(songs, index);
+        startAt = Math.Max(0, position);
+    }
+
+    // трек, присланный с другого устройства, — с того места, где он там играл
+    public static void PlayRemote(Song s, double position)
+    {
+        Context = "";
+        Play(new Song[] { s }, 0);
+        startAt = Math.Max(0, position);   // применится, когда файл откроется
+    }
+
     static void BuildOrder(int first)
     {
         order = new List<int>();
@@ -279,7 +294,7 @@ static partial class Engine
     // запомнить, где остановились: трек, место и раздел
     public static void Remember()
     {
-        Library.ResumeFile = current != null ? current.Location : "";
+        Library.ResumeFile = current != null && !current.Remote ? current.Location : "";   // ссылка на другое устройство после перезапуска не откроется
         Library.ResumeAt = current != null ? Math.Round(Position, 1) : 0;
         Library.ResumeContext = current != null ? Context : "";
     }

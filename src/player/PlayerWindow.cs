@@ -418,6 +418,9 @@ sealed partial class PlayerWindow : Window
         UIElement toaster = Toaster();
         Grid.SetRow(toaster, 1);
         root.Children.Add(toaster);
+        UIElement pairing = PairBox();   // код другого устройства — прямо в окне
+        Grid.SetRow(pairing, 1);
+        root.Children.Add(pairing);
         Content = root;
         ShowPane(Library.NowPane);
         PaneTab("track");
@@ -454,6 +457,7 @@ sealed partial class PlayerWindow : Window
         toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
         toastHide.Tick += (s, e) => { toastHide.Stop(); Ui.Fade(toast, 0, 300); };
 
+        InitDevices();
         logged = Station.LoggedIn;
         Library.Scan();
         if (logged) LoadYmLists();
@@ -566,7 +570,7 @@ sealed partial class PlayerWindow : Window
     }
 
     // узкое окно: левая колонка уже
-    bool narrowBar;
+    bool narrowBar, microBar;
 
     /* окно уже — освобождаем место для списка, плавно: панель «Сейчас играет» складывается (её можно открыть кнопкой),
        ещё уже — слева остаются одни значки, а внизу — только главные кнопки */
@@ -588,7 +592,9 @@ sealed partial class PlayerWindow : Window
         loud.Width = tinyBar ? 64 : narrowBar ? 84 : 104;
         /* узко: середина — сколько нужно кнопкам и полосе, остальное — названию трека */
         bool micro = width < 740;   // совсем узко: без «вперемешку», повтора и ползунка громкости
-        shuffle.Visibility = repeat.Visibility = loud.Visibility = micro ? Visibility.Collapsed : Visibility.Visible;
+        microBar = micro;
+        loud.Visibility = micro ? Visibility.Collapsed : Visibility.Visible;
+        PaintModes();
         barCols[1].Width = micro ? new GridLength(190) : tinyBar ? new GridLength(250) : Star(1.3);
         barCols[2].Width = tinyBar ? GridLength.Auto : Star(1);
         Visibility extra = tinyBar ? Visibility.Collapsed : Visibility.Visible;
@@ -1609,7 +1615,7 @@ sealed partial class PlayerWindow : Window
         headPlayButton = null;
         if (view == "all" || view == "saved" || view.StartsWith("pl:"))
         {
-            headPlay = () => { if (activeSourceView == view && Engine.Current != null) Engine.Toggle(); else PlayAll(false); };
+            headPlay = () => { if (!ToDevice && activeSourceView == view && Engine.Current != null) Engine.Toggle(); else PlayAll(false); };
             headPlayButton = BigPlay(headPlay);
             actions.Children.Add(headPlayButton);
             IconButton mix = new IconButton(ShuffleGlyph, 46, 20, false);
@@ -1676,7 +1682,8 @@ sealed partial class PlayerWindow : Window
             string kind = view.Substring(3);
             headPlay = () =>
             {
-                if (ToSpeaker)
+                if (ToDevice) OnTarget(kind);
+                else if (ToSpeaker)
                 {
                     if (IsStationSection(view, Station.Snap())) ToggleStation();
                     else OnTarget(kind);
@@ -1908,7 +1915,7 @@ sealed partial class PlayerWindow : Window
     void PlayWaveTile(WaveItem w)
     {
         if (ToSpeaker && stationWaveId == w.Id && Station.Snap().HasTrack) { ToggleStation(); return; }
-        if (!ToSpeaker && Engine.Wave == w.Id && Engine.Current != null) { Engine.Toggle(); return; }
+        if (!ToSpeaker && !ToDevice && Engine.Wave == w.Id && Engine.Current != null) { Engine.Toggle(); return; }
         PlayWave(w.Id, w.Title, null, ToSpeaker);
     }
 
@@ -2005,6 +2012,7 @@ sealed partial class PlayerWindow : Window
 
     void OnTarget(string kind)
     {
+        if (YandexOnDevice(kind)) return;
         if (kind == "wave") PlayWave(Quick.PersonalWave, null, null, ToSpeaker);
         else if (ToSpeaker) OnSpeaker(kind);
         else if (EnsureYmHere()) PlayAll(false);
@@ -2018,6 +2026,7 @@ sealed partial class PlayerWindow : Window
 
     void PlayWave(string id, string title, string artist, bool speaker)
     {
+        if (ToDevice) { SendYandex("wave", id); return; }
         string name = id == Quick.PersonalWave ? "«Мою волну»" :
             (id.StartsWith("track:", StringComparison.Ordinal) ? "волну по треку «" : "волну «") + title + "»";
         if (speaker)
@@ -2036,6 +2045,7 @@ sealed partial class PlayerWindow : Window
     void PlayYm(Song s)
     {
         if (!s.Available) { Toast("Этот трек в Яндекс Музыке сейчас недоступен", false); return; }
+        if (PlayOnDevice(s)) return;
         if (ToSpeaker) { PlayOnStation(s); return; }
         if (!EnsureYmHere()) return;
         activeSourceView = view;
@@ -2229,6 +2239,7 @@ sealed partial class PlayerWindow : Window
             if (view.StartsWith("ym:") || library.Count == 0) { Toast("Здесь нечего проиграть", false); return; }
             playable = library;
         }
+        if (ToDevice) { PlayOnDevice(playable[mixed ? random.Next(playable.Count) : 0]); return; }   // устройство играет один трек отсюда
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
         activeSourceView = view;
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
@@ -2252,6 +2263,7 @@ sealed partial class PlayerWindow : Window
             if (queued < 0) Engine.Seek(0); else Engine.PlayQueued(queued);
             return;
         }
+        if (PlayOnDevice(s)) return;
         if (!s.Local) { PlayYm(s); return; }
         if (!s.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(s.Location), false); return; }
         List<Song> playable = Playable();
@@ -2301,6 +2313,14 @@ sealed partial class PlayerWindow : Window
         if (youtube != null) { OpenYouTubeLink(youtube); return; }
         MusicLink link = MusicLink.Parse(text);
         if (link == null) { Toast("Нужна ссылка на Яндекс Музыку или YouTube Music", false); return; }
+        if (ToDevice && ChosenPeer() != null)
+        {
+            Peer p = ChosenPeer();
+            string code = Devices.Code(p.Id) ?? "";
+            Toast("Включаю " + link.What + " на " + p.Title + "…", true);
+            RunOnDevice(p, code, LanClient.Command("link", 0, link.Path), "На " + p.Title + " не вошли в Яндекс", null);
+            return;
+        }
         if (Station.Snap().Phase == "connected")
         {
             RunOnStation(() => Station.PlayLink(link), "Включаю " + link.What + " на Станции");
@@ -2420,7 +2440,9 @@ sealed partial class PlayerWindow : Window
         StackPanel items = new StackPanel { MinWidth = 290 };
         items.Children.Add(Caption("Что показывать и чем управлять"));
         Snapshot st = Station.Snap();
-        if (AddTransferToStation(items, st)) items.Children.Add(Rule());
+        bool moved = AddTransferToStation(items, st);
+        moved |= AddTransferToDevices(items);
+        if (moved) items.Children.Add(Rule());
         bool linked = Sources.Linked(st);
         string choice = Sources.Choice;
         if (!linked && choice == Sources.StationOnly) choice = Sources.Auto;
@@ -2430,6 +2452,7 @@ sealed partial class PlayerWindow : Window
             : Item("Яндекс Станция — войти…", () => { Choose(Sources.StationOnly); Go("login"); }, true));
         if (YouTubeSnapshot() != null || choice == YouTubeMusic.Source)
             items.Children.Add(Check(YouTubeMusic.Name, choice == YouTubeMusic.Source, () => Choose(YouTubeMusic.Source)));
+        AddDevices(items, choice);
         List<string> apps = Players.Apps();
         foreach (string app in apps)
         {
@@ -2437,7 +2460,7 @@ sealed partial class PlayerWindow : Window
             items.Children.Add(Check(Players.Title(a), choice == a, () => Choose(a)));
         }
         /* выбранный плеер сейчас закрыт — оставляем его в списке, чтобы выбор было видно */
-        if (choice.Length > 0 && choice != Sources.StationOnly && choice != Sources.Own && choice != YouTubeMusic.Source && !apps.Contains(choice))
+        if (choice.Length > 0 && choice != Sources.StationOnly && choice != Sources.Own && choice != YouTubeMusic.Source && !ToDevice && !apps.Contains(choice))
         {
             string c = choice;
             items.Children.Add(Check(Players.Title(c) + " — не запущен", true, () => Choose(c)));
@@ -2470,6 +2493,8 @@ sealed partial class PlayerWindow : Window
         if (value == Sources.Own) Library.Target = "here";
         else if (value == Sources.StationOnly) { Library.Target = "station"; Station.Nudge(); }
         Library.Save();
+        if (value.StartsWith(Devices.Prefix, StringComparison.Ordinal)) WatchDevice(value.Substring(Devices.Prefix.Length));
+        else Devices.Drop();
         Refresh();
         if (view.StartsWith("ym:")) FillActions();
     }
@@ -2477,7 +2502,13 @@ sealed partial class PlayerWindow : Window
     static string SourceLabel()
     {
         string c = Sources.Choice;
-        return c == Sources.Auto ? "авто" : c == Sources.StationOnly ? "Станция" : c == Sources.Own ? "этот плеер" : Players.Title(c);
+        return c == Sources.Auto ? "авто" : c == Sources.StationOnly ? "Станция" : c == Sources.Own ? "этот плеер" : c.StartsWith(Devices.Prefix, StringComparison.Ordinal) ? DeviceLabel(c) : Players.Title(c);
+    }
+
+    static string DeviceLabel(string c)
+    {
+        Peer p = Devices.Find(c.Substring(Devices.Prefix.Length));
+        return p != null ? p.Title : "устройство";
     }
 
     StackPanel SettingsPage()
@@ -2485,6 +2516,7 @@ sealed partial class PlayerWindow : Window
         StackPanel items = new StackPanel();
         items.Children.Add(CascadeMenu.Branch("Где играет", SourceLabel(), SourcePage, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Общие настройки", "", GeneralSettings, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Управление по сети", Library.Net ? "вкл" : "выкл", NetworkSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", HotkeySettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Шаг громкости", VolumeScale.Percent + "%", VolumeStepSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Аккаунт Яндекса", "", AccountSettings, inset: 30));
@@ -3091,7 +3123,7 @@ sealed partial class PlayerWindow : Window
         loud.Opacity = track && volume >= 0 ? 1 : 0.35;
         volButton.Glyph = track && volume == 0 ? Ui.Mute : Ui.Volume;
         bool own = !track || s.Source == Engine.Id;
-        sourceName.Text = own ? "" : s.Source.Length == 0 ? "Станция" : Players.Title(s.Source);
+        sourceName.Text = own ? "" : s.Source.Length == 0 ? "Станция" : s.Source.StartsWith(Devices.Prefix, StringComparison.Ordinal) ? s.Name : Players.Title(s.Source);
         sourceName.Visibility = own || narrowBar ? Visibility.Collapsed : Visibility.Visible;
         sourceName.Foreground = Gold;
         sourceButton.GlyphBrush = own ? Ui.Dim : Gold;
@@ -3139,6 +3171,7 @@ sealed partial class PlayerWindow : Window
     {
         if (!s.HasTrack && s.Phase == "idle") return "Пока нигде";
         if (s.Source == Engine.Id) return "Этот плеер";
+        if (s.Source.StartsWith(Devices.Prefix, StringComparison.Ordinal)) return s.Name;
         if (s.Source.Length > 0) return Players.Title(s.Source);
         return Speaker(s.Name);
     }
@@ -3207,6 +3240,9 @@ sealed partial class PlayerWindow : Window
         repeat.GlyphBrush = Library.Repeat > 0 ? Gold : Ui.Dim;
         /* перемешивание и повтор — свои у этого плеера; когда играет другое, они его не касаются */
         shuffle.Opacity = repeat.Opacity = !now.HasTrack || now.Source == Engine.Id ? 1 : 0.35;
+        /* у другого устройства свои перемешивание и повтор — отсюда ими не управляем */
+        bool device = now.Source.StartsWith(Devices.Prefix, StringComparison.Ordinal);
+        shuffle.Visibility = repeat.Visibility = microBar || device ? Visibility.Collapsed : Visibility.Visible;
         queueButton.GlyphBrush = view == "queue" ? Gold : Ui.Dim;
     }
 
@@ -3298,6 +3334,7 @@ sealed partial class PlayerWindow : Window
 
     void Keys(object sender, KeyEventArgs e)
     {
+        if (PairingHasFocus) return;   // вводят код устройства
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
         else if (e.Key == Key.Escape && typing) { ClearSearch(); list.Focus(); }
@@ -3318,6 +3355,7 @@ sealed partial class PlayerWindow : Window
     {
         if (uri.StartsWith("player:")) return Engine.Art(uri);
         if (uri.StartsWith("local:")) return Players.Cover(uri);
+        if (uri.StartsWith(Devices.Prefix)) return Devices.Picture(uri);
         if (YouTubeMusic.CoverUrl(uri)) return Station.YouTubeCover(uri);
         return Station.Picture(uri, "400x400");
     }

@@ -23,6 +23,7 @@ sealed class Song
     public bool Available = true;
     public long Stamp;                       // размер и время изменения файла: изменился — теги читаем заново
     public bool Local { get { return Location.Length > 0; } }
+    public bool Remote { get { return Location.StartsWith("http://", StringComparison.Ordinal); } }   // трек с другого устройства
     public string Key { get { return Local ? "f:" + Location.ToLowerInvariant() : "y:" + Id; } }
 }
 
@@ -81,6 +82,9 @@ static class Library
     public static string Source = "";         // что показывать внизу окна: "" — само, "station", "resonance" или приложение
     public static bool NowPane = true;        // панель «Сейчас играет» справа
     public static bool AutoUpdate = true;     // у плеера свой переключатель, у виджета — свой
+    public static bool Net;                   // управление по сети; выключено, пока не включат
+    public static string NetCode = "", NetId = "";
+    public static Dictionary<string, object> Peers = new Dictionary<string, object>();   // другие устройства: код, имя, адрес
     public static bool YmHere;                // неофициально: треки Яндекс Музыки играет сам плеер
     public static string ResumeFile = "", ResumeContext = "";   // где остановились — продолжить после перезапуска
     public static double ResumeAt;
@@ -118,6 +122,10 @@ static class Library
             if (d.TryGetValue("nowPane", out v)) NowPane = !(v is bool) || (bool)v;
             if (d.TryGetValue("autoUpdate", out v)) AutoUpdate = !(v is bool) || (bool)v;
             if (d.TryGetValue("ymHere", out v)) YmHere = v is bool && (bool)v;
+            if (d.TryGetValue("net", out v)) Net = v is bool && (bool)v;
+            if (d.TryGetValue("netCode", out v)) NetCode = v as string ?? "";
+            if (d.TryGetValue("netId", out v)) NetId = v as string ?? "";
+            if (d.TryGetValue("peers", out v) && v is Dictionary<string, object>) Peers = (Dictionary<string, object>)v;
             if (d.TryGetValue("resume", out v) && v is Dictionary<string, object>)
             {
                 Dictionary<string, object> r = (Dictionary<string, object>)v;
@@ -154,6 +162,7 @@ static class Library
         d["folders"] = Folders.ToArray();
         d["volume"] = Math.Round(Volume, 3); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
         d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate; d["ymHere"] = YmHere;
+        d["net"] = Net; d["netCode"] = NetCode; d["netId"] = NetId; d["peers"] = Peers;
         Dictionary<string, object> resume = new Dictionary<string, object>();
         resume["file"] = ResumeFile; resume["context"] = ResumeContext; resume["at"] = Math.Round(ResumeAt, 1);
         d["resume"] = resume;

@@ -349,6 +349,8 @@ static class Sources
     public static Action<string, double> OwnCommand = null;
 
     public static Func<Snapshot> YouTubeSnap = null;
+    public static Func<string, Snapshot> DeviceSnap = null;            // другое устройство в сети (только плеер): "lan:<id>"
+    public static Action<string, string, double> DeviceCommand = null;
     public static Action<string, double> YouTubeCommand = null;
 
     static Snapshot Mine() { return OwnSnap != null ? OwnSnap() : null; }
@@ -357,6 +359,7 @@ static class Sources
     {
         if (source == Own) return Mine();
         if (source == YouTubeMusic.Source) return YouTube();
+        if (source.StartsWith("lan:", StringComparison.Ordinal)) return DeviceSnap != null ? DeviceSnap(source) : null;
         return Players.Snap(source);
     }
 
@@ -545,6 +548,7 @@ static class Sources
     {
         if (source == Own) { if (OwnCommand != null) OwnCommand(c, v); }
         else if (source == YouTubeMusic.Source) { if (YouTubeCommand != null) YouTubeCommand(c, v); }
+        else if (source.StartsWith("lan:", StringComparison.Ordinal)) { if (DeviceCommand != null) DeviceCommand(source, c, v); }
         else if (source.Length > 0) Players.Command(source, c, v);
         else Station.Command(c, v);
     }
