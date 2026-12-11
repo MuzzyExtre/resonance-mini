@@ -168,6 +168,75 @@ sealed partial class PlayerWindow
 
     static string Cut(string s, int n) { s = s ?? ""; return s.Length > n ? s.Substring(0, n) : s; }
 
+    // ---------- список на устройстве ----------
+    /* Протокол передаёт устройству один трек. Чтобы «вперёд», «назад» и конец трека шли по плейлисту, список
+       помнит этот плеер: пока на устройстве играет трек из него, следующий включаем отсюда сами */
+    List<Song> deviceQueue;
+    int deviceAt;
+    string deviceQueueFor = "", deviceEnded = "";
+    double deviceLast;        // где трек был при прошлом взгляде: доиграв, устройство может вернуть позицию в начало
+
+    void PlayListOnDevice(List<Song> list, int index, Song first = null)
+    {
+        Peer p = ChosenPeer();
+        if (p == null) { Choose(Sources.Auto); return; }
+        if (first != null && first.Local && !first.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(first.Location), false); return; }
+        List<Song> queue = new List<Song>();
+        foreach (Song s in list) if (CanSend(s)) queue.Add(s);
+        Song start = first ?? (index >= 0 && index < list.Count ? list[index] : null);
+        if (start == null || !CanSend(start)) { if (start != null) SendSong(p, start, 0); return; }
+        if (!queue.Contains(start)) queue.Insert(0, start);
+        deviceQueue = queue; deviceAt = queue.IndexOf(start); deviceQueueFor = p.Id; deviceEnded = "";
+        SendSong(p, start, 0);
+    }
+
+    static bool CanSend(Song s) { return s.Available && (LanFile(s) != null || (!s.Local && Station.IsTrackId(s.Id))); }
+
+    // на устройстве сейчас трек из нашего списка — тот, что включили отсюда последним
+    bool DeviceOnQueue(Snapshot s)
+    {
+        if (deviceQueue == null || deviceQueueFor != DeviceId || deviceAt < 0 || deviceAt >= deviceQueue.Count || !s.HasTrack) return false;
+        return Same(s.Title, deviceQueue[deviceAt].Title);
+    }
+
+    static bool Same(string a, string b) { return string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.CurrentCultureIgnoreCase); }
+
+    // true — переключили по своему списку; false — пусть устройство переключит само
+    bool StepOnDevice(int step)
+    {
+        if (!ToDevice || !DeviceOnQueue(now)) return false;
+        /* назад в начале трека — к предыдущему, дальше трёх секунд — в начало этого, как в самом плеере */
+        if (step < 0 && now.Progress > 3) { Send("seek", 0); return true; }
+        return Jump(deviceAt + step, false);
+    }
+
+    /* по кругу: вперемешку и повтор у устройства свои и отсюда скрыты, поэтому список идёт по порядку.
+       Сам по себе после последнего трека он останавливается, кнопкой — начинается заново */
+    bool Jump(int next, bool auto)
+    {
+        if (next >= deviceQueue.Count) { if (auto) return true; next = 0; }
+        if (next < 0) next = deviceQueue.Count - 1;
+        Peer p = ChosenPeer();
+        if (p == null) return false;
+        deviceAt = next; deviceEnded = "";
+        SendSong(p, deviceQueue[next], 0);
+        return true;
+    }
+
+    // трек из списка доиграл на устройстве — включаем там следующий
+    void FollowDeviceQueue(Snapshot s)
+    {
+        if (!ToDevice || !DeviceOnQueue(s) || s.Duration <= 0) return;
+        if (s.Playing) { deviceLast = s.Progress; return; }
+        bool ended = s.Progress >= s.Duration - 1.5 || (deviceLast >= s.Duration - 4 && s.Progress < 1.5);
+        if (!ended) return;
+        string key = deviceAt + "|" + s.Title;
+        if (deviceEnded == key) return;   // уже переключаем
+        deviceEnded = key;
+        deviceLast = 0;
+        Jump(deviceAt + 1, true);
+    }
+
     // песню из списка — на устройство; true — забрали себе
     bool PlayOnDevice(Song s)
     {

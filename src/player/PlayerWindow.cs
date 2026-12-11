@@ -2239,7 +2239,7 @@ sealed partial class PlayerWindow : Window
             if (view.StartsWith("ym:") || library.Count == 0) { Toast("Здесь нечего проиграть", false); return; }
             playable = library;
         }
-        if (ToDevice) { PlayOnDevice(playable[mixed ? random.Next(playable.Count) : 0]); return; }   // устройство играет один трек отсюда
+        if (ToDevice) { PlayListOnDevice(playable, mixed ? random.Next(playable.Count) : 0); return; }   // список ведёт этот плеер, устройство играет по треку
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
         activeSourceView = view;
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
@@ -2263,7 +2263,7 @@ sealed partial class PlayerWindow : Window
             if (queued < 0) Engine.Seek(0); else Engine.PlayQueued(queued);
             return;
         }
-        if (PlayOnDevice(s)) return;
+        if (ToDevice) { List<Song> list = Playable(); PlayListOnDevice(list, Math.Max(0, list.IndexOf(s)), s); return; }
         if (!s.Local) { PlayYm(s); return; }
         if (!s.Available) { Toast("Файл не найден: " + System.IO.Path.GetFileName(s.Location), false); return; }
         List<Song> playable = Playable();
@@ -2996,6 +2996,7 @@ sealed partial class PlayerWindow : Window
     {
         string source = now.Source;
         if (source == Engine.Id) Engine.Command(c, v);
+        else if ((c == "next" || c == "prev") && StepOnDevice(c == "next" ? 1 : -1)) return;   // список отсюда — переключаем сами
         else Task.Run(() => Sources.Command(source, c, v));
     }
 
@@ -3083,6 +3084,7 @@ sealed partial class PlayerWindow : Window
         if (pane.Visibility == Visibility.Visible) ShowPaneState(s, st);
         if (LyricsOn) ShowLyrics(s);
         CheckSleep(s);
+        FollowDeviceQueue(s);
         ShowFoot(st);
         PaintModes();
         Mark();
