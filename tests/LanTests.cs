@@ -138,6 +138,20 @@ static class LanTests
         try
         {
             EmbeddedWebRuntime.Register();
+            int fade = 0;
+            var slider = (SeekBar)PlayerWindow.SoundSlider("Fade", 0, 0, 12, n => n.ToString(), n => fade = n).Children[1];
+            slider.WheelDelta(60);
+            Check(fade == 0, "partial wheel");
+            slider.WheelDelta(60);
+            Check(fade == 1, "one second");
+            slider.WheelDelta(2400);
+            Check(fade == 12, "upper limit");
+            slider.WheelDelta(-240);
+            Check(fade == 10, "multiple steps");
+            slider.WheelDelta(-2400);
+            Check(fade == 0, "lower limit");
+            Check(SeekBar.Direction(System.Windows.Input.Key.Left) == -1 && SeekBar.Direction(System.Windows.Input.Key.Down) == -1 &&
+                SeekBar.Direction(System.Windows.Input.Key.Right) == 1 && SeekBar.Direction(System.Windows.Input.Key.Up) == 1, "arrow keys");
             var host = new PlayerWindow(true);
             var dispatcher = Dispatcher.CurrentDispatcher;
             var server = new LanServer(host, "test", "PC");

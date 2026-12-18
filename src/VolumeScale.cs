@@ -46,6 +46,11 @@ static class VolumeScale
         return Math.Max(0, Math.Min(1000, next)) / 1000.0;
     }
 
+    public static double Nudge(double position, int direction, bool wholePercent)
+    {
+        return Position(Step(Volume(position, wholePercent), direction, wholePercent));
+    }
+
     public static double Position(double volume) { return Math.Sqrt(Math.Max(0, Math.Min(1, volume))); }
 
     public static double Volume(double position, bool wholePercent)

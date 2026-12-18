@@ -1353,6 +1353,7 @@ sealed partial class PlayerWindow : Window
         tCur.Margin = new Thickness(0, 0, 10, 0);
         tDur.Margin = new Thickness(10, 0, 0, 0);
         seek = new SeekBar();
+        seek.Nudge = (f, step) => now.Duration > 0 ? f + step * 5.0 / now.Duration : f;
         Grid.SetColumn(seek, 1);
         Grid.SetColumn(tDur, 2);
         row.Children.Add(tCur);
@@ -1413,6 +1414,7 @@ sealed partial class PlayerWindow : Window
         play.Click += PlayPause;
         seek.Moved += () => tCur.Text = Clock(seek.Frac * now.Duration);
         seek.Seek += f => { if (now.HasTrack && now.Duration > 0) Send("seek", f * now.Duration); };
+        loud.Nudge = (f, step) => VolumeScale.Nudge(f, step, now.Source.Length == 0);
         loud.Moved += () => { if ((DateTime.UtcNow - loudAt).TotalMilliseconds < 80) return; loudAt = DateTime.UtcNow; Loudness(VolumeScale.Volume(loud.Frac, now.Source.Length == 0)); };
         loud.Seek += f => Loudness(VolumeScale.Volume(f, now.Source.Length == 0));
         bar.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta); };
@@ -2387,7 +2389,7 @@ sealed partial class PlayerWindow : Window
     UIElement Item(string text, Action act, bool closes) { return MenuRow("", text, "", act, closes); }
     UIElement Check(string text, bool on, Action act) { return MenuRow(on ? CheckGlyph : "", text, "", act, true); }
 
-    UIElement MenuRow(string glyph, string text, string value, Action act, bool closes, FrameworkElement picture = null)
+    UIElement MenuRow(string glyph, string text, string value, Action act, bool closes, FrameworkElement picture = null, Action<TextBlock> bindIcon = null)
     {
         Grid g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = picture == null ? new GridLength(30) : GridLength.Auto });
@@ -2405,6 +2407,7 @@ sealed partial class PlayerWindow : Window
         v.Margin = new Thickness(0, 0, 12, 0);
         v.MaxWidth = 160;
         Grid.SetColumn(v, 2);
+        if (bindIcon != null) bindIcon(icon);
         g.Children.Add(picture ?? icon);
         g.Children.Add(t);
         g.Children.Add(v);

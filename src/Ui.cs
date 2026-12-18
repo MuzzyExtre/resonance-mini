@@ -215,8 +215,54 @@ sealed class SeekBar : Grid
     public event Action<double> Seek;
     public event Action Moved;
 
+    public Func<double, int, double> Nudge = (f, direction) => f + direction * .01;
+    int remainder;
+
+    internal void WheelDelta(int delta)
+    {
+        remainder += delta;
+        int ticks = remainder / 120;
+        remainder %= 120;
+        if (ticks != 0) Adjust(ticks);
+    }
+
+    void Adjust(int ticks)
+    {
+        if (Dragging) return;
+        double before = frac;
+        for (int i = 0; i < Math.Abs(ticks); i++) Set(Nudge(frac, Math.Sign(ticks)));
+        if (frac != before && Seek != null) Seek(frac);
+    }
+
+    internal void OnWheelInput(object sender, MouseWheelEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None || e.Handled) return;
+        e.Handled = true;
+        Focus();
+        WheelDelta(e.Delta);
+    }
+
+    internal static int Direction(Key key)
+    {
+        if (key == Key.Left || key == Key.Down) return -1;
+        if (key == Key.Right || key == Key.Up) return 1;
+        return 0;
+    }
+
+    internal void OnArrowInput(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None || e.Handled) return;
+        int direction = Direction(e.Key);
+        if (direction == 0) return;
+        e.Handled = true;
+        Adjust(direction);
+    }
+
     public SeekBar()
     {
+        Focusable = true;
+        PreviewMouseWheel += OnWheelInput;
+        PreviewKeyDown += OnArrowInput;
         Height = 16;
         Background = Brushes.Transparent;
         Cursor = Cursors.Hand;
@@ -228,8 +274,10 @@ sealed class SeekBar : Grid
         Accent = Colors.White;
         SizeChanged += (s, e) => Layout();
         MouseEnter += (s, e) => { Ui.Fade(knob, 1, 120); track.Height = fill.Height = 4; };
-        MouseLeave += (s, e) => { if (!Dragging) { Ui.Fade(knob, 0, 200); track.Height = fill.Height = 3; } };
-        MouseLeftButtonDown += (s, e) => { e.Handled = true; Dragging = true; CaptureMouse(); Pick(e); };
+        GotKeyboardFocus += (s, e) => Ui.Fade(knob, 1, 100);
+        LostKeyboardFocus += (s, e) => { if (!IsMouseOver && !Dragging) Ui.Fade(knob, 0, 100); };
+        MouseLeave += (s, e) => { if (!Dragging && !IsKeyboardFocused) { Ui.Fade(knob, 0, 200); track.Height = fill.Height = 3; } };
+        MouseLeftButtonDown += (s, e) => { e.Handled = true; Focus(); Dragging = true; CaptureMouse(); Pick(e); };
         MouseMove += (s, e) => { if (Dragging) Pick(e); };
         MouseLeftButtonUp += (s, e) =>
         {
@@ -237,7 +285,7 @@ sealed class SeekBar : Grid
             e.Handled = true;
             Dragging = false;
             ReleaseMouseCapture();
-            if (!IsMouseOver) { Ui.Fade(knob, 0, 200); track.Height = fill.Height = 3; }
+            if (!IsMouseOver && !IsKeyboardFocused) { Ui.Fade(knob, 0, 200); track.Height = fill.Height = 3; }
             if (Seek != null) Seek(frac);
         };
     }

@@ -215,6 +215,7 @@ sealed partial class MiniWindow : Window
         tCur = TimeLabel(); tDur = TimeLabel();
         tCur.Margin = new Thickness(0, 0, 8, 0); tDur.Margin = new Thickness(8, 0, 0, 0);
         seek = new SeekBar();
+        seek.Nudge = (f, step) => last.Duration > 0 ? f + step * 5.0 / last.Duration : f;
         Grid.SetColumn(seek, 1); Grid.SetColumn(tDur, 2);
         progressRow.Children.Add(tCur); progressRow.Children.Add(seek); progressRow.Children.Add(tDur);
         text.Children.Add(progressRow);
@@ -976,6 +977,7 @@ sealed partial class MiniWindow : Window
         Grid.SetColumn(val, 1);
         head.Children.Add(Ui.Label("Громкость", 13, Ui.White, FontWeights.Normal, Ui.Text)); head.Children.Add(val);
         SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
+        bar.Nudge = (f, step) => VolumeScale.Nudge(f, step, source.Length == 0);
         bar.Set(VolumeScale.Position(volume));
         DateTime sent = DateTime.MinValue;
         /* пока тянут, шлём не чаще десяти раз в секунду; отпустили — точное значение. Пока открыта
@@ -1668,6 +1670,7 @@ sealed partial class MiniWindow : Window
             SetBarWidth(MinBarWidth + (MaxBarWidth - MinBarWidth) * f, save);
             val.Text = Math.Round(barWidth).ToString();
         };
+        slider.Nudge = (f, step) => f + step * 1.0 / (MaxBarWidth - MinBarWidth);
         slider.Moved += () => change(slider.Frac, false);
         slider.Seek += f => change(f, true);
         p.Children.Add(head);
@@ -1689,6 +1692,7 @@ sealed partial class MiniWindow : Window
         head.Children.Add(t); head.Children.Add(val);
         SeekBar bar = new SeekBar { Margin = new Thickness(0, 3, 0, 0) };
         bar.Set(radius / MaxRadius);
+        bar.Nudge = (f, step) => (Math.Round(f * MaxRadius) + step) / MaxRadius;
         bar.Moved += () => { SetRadius(bar.Frac * MaxRadius, false); val.Text = ((int)radius).ToString(); };
         bar.Seek += f => { SetRadius(f * MaxRadius, true); val.Text = ((int)radius).ToString(); };
         p.Children.Add(head); p.Children.Add(bar);

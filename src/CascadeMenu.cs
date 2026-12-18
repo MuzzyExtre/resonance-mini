@@ -69,6 +69,17 @@ static class CascadeMenu
             var header = row as FrameworkElement;
             var action = header == null ? null : header.Tag as Action;
             var item = new MenuItem { Header = row, Template = Row.Value, StaysOpenOnClick = true, Focusable = action != null };
+            var panel = row as StackPanel;
+            if (panel != null)
+                foreach (UIElement child in panel.Children)
+                {
+                    var slider = child as SeekBar;
+                    if (slider == null) continue;
+                    item.Focusable = true;
+                    item.PreviewMouseWheel += slider.OnWheelInput;
+                    item.PreviewKeyDown += slider.OnArrowInput;
+                    break;
+                }
             string name = AutomationProperties.GetName(row);
             if (!string.IsNullOrEmpty(name)) AutomationProperties.SetName(item, name);
             if (action != null) item.Click += (s, e) => action();

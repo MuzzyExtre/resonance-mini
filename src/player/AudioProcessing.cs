@@ -277,6 +277,34 @@ sealed partial class PlayerWindow
         return items;
     }
 
+    internal static StackPanel SoundSlider(string title, int value, int min, int max, Func<int, string> format, Action<int> save)
+    {
+        var row = new StackPanel { Margin = new Thickness(26, 3, 16, 5), MinWidth = 212 };
+        var head = new DockPanel();
+        var label = Ui.Label(format(value), 13, Ui.White, FontWeights.Normal, Ui.Text);
+        DockPanel.SetDock(label, Dock.Right);
+        head.Children.Add(label);
+        head.Children.Add(Ui.Label(title, 13, Ui.White, FontWeights.Normal, Ui.Text));
+        var bar = new SeekBar();
+        double range = max - min;
+        bar.Set((value - min) / range);
+        bar.Nudge = (f, step) => (Math.Round(f * range) + step) / range;
+        Func<int> current = () => min + (int)Math.Round(bar.Frac * range);
+        bar.Moved += () => label.Text = format(current());
+        bar.Seek += f =>
+        {
+            int next = current();
+            bar.Set((next - min) / range);
+            label.Text = format(next);
+            if (value == next) return;
+            value = next;
+            save(next);
+        };
+        row.Children.Add(head);
+        row.Children.Add(bar);
+        return row;
+    }
+
     StackPanel SoundSettings()
     {
         var items = new StackPanel();
@@ -285,23 +313,25 @@ sealed partial class PlayerWindow
         items.Children.Add(CascadeMenu.Branch("Вывод", Engine.Output == null ? "Windows" : Engine.Output.Name, OutputSettings));
         items.Children.Add(CascadeMenu.Branch("Эквалайзер", "", EqualizerSettings));
         items.Children.Add(Check("Выравнивать громкость", Library.Level, () => { Library.Level = !Library.Level; SaveSound(); }));
-        items.Children.Add(Check("Заранее загружать следующий трек", Library.Preload, () =>
+        TextBlock preloadIcon = null;
+        var preload = MenuRow(Library.Preload ? CheckGlyph : "", "Заранее загружать следующий трек", "", () =>
         {
             Library.Preload = !Library.Preload;
             if (!Library.Preload) Library.Crossfade = 0;
             SaveSound();
-        }));
-        items.Children.Add(Caption("Crossfade · плавный переход"));
-        foreach (int duration in new[] { 0, 2, 4, 6, 8, 12 })
-        {
-            int sec = duration;
-            items.Children.Add(Check(sec == 0 ? "Без наложения" : sec + " с", Library.Crossfade == sec, () =>
+        }, true, null, icon => preloadIcon = icon);
+        items.Children.Add(preload);
+        items.Children.Add(SoundSlider("Crossfade · плавный переход", Library.Crossfade, 0, 12,
+            sec => sec == 0 ? "Выкл" : sec + " с", sec =>
             {
                 Library.Crossfade = sec;
-                if (sec > 0) Library.Preload = true;
+                if (sec > 0)
+                {
+                    Library.Preload = true;
+                    preloadIcon.Text = CheckGlyph;
+                }
                 SaveSound();
             }));
-        }
         return items;
     }
 
@@ -312,19 +342,12 @@ sealed partial class PlayerWindow
         for (int i = 0; i < labels.Length; i++)
         {
             int b = i;
-            items.Children.Add(CascadeMenu.Branch(labels[b], Library.Bands[b] + " дБ", () =>
+            items.Children.Add(SoundSlider(labels[b], Library.Bands[b], -12, 12, db => db + " дБ", db =>
             {
-                var levels = new StackPanel();
-                for (int n = 12; n >= -12; n -= 2)
-                {
-                    int db = n;
-                    levels.Children.Add(Check(db + " дБ", Library.Bands[b] == db, () =>
-                    {
-                        var bands = (int[])Library.Bands.Clone();
-                        bands[b] = db; Library.Bands = bands; SaveSound();
-                    }));
-                }
-                return levels;
+                var bands = (int[])Library.Bands.Clone();
+                bands[b] = db;
+                Library.Bands = bands;
+                SaveSound();
             }));
         }
         items.Children.Add(Rule());
