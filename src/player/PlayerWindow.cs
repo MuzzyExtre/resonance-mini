@@ -457,6 +457,8 @@ sealed partial class PlayerWindow : Window
         toastHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
         toastHide.Tick += (s, e) => { toastHide.Stop(); Ui.Fade(toast, 0, 300); };
 
+        Engine.BlockTransition = () => SleepOn;
+        Engine.UpdateOutputs();
         InitDevices();
         logged = Station.LoggedIn;
         Library.Scan();
@@ -625,7 +627,7 @@ sealed partial class PlayerWindow : Window
         Section("Моя музыка", null);
         LibRow("all", Tile(Ui.Note, Color.FromRgb(0x45, 0x6C, 0xD8), Color.FromRgb(0x1F, 0x2E, 0x6B), null), "Все треки",
             Library.Scanning && Library.Songs.Count == 0 ? "Читаю музыку…" : Count(Library.Songs.Count));
-        int queued = Engine.Queue.Count + (Engine.Current != null ? 1 : 0);
+        int queued = ToDevice ? peerQueueSongs.Count : Engine.Future().Count + (Engine.Current != null ? 1 : 0);
         LibRow("queue", Tile(QueueGlyph, Color.FromRgb(0x2F, 0x9E, 0x83), Color.FromRgb(0x14, 0x45, 0x3A), null), "Очередь", queued > 0 ? Count(queued) : "Пока пусто");
         LibRow("folders", Tile(FolderGlyph, Color.FromRgb(0xC8, 0x8E, 0x2A), Color.FromRgb(0x5A, 0x3B, 0x10), null), "Папки с музыкой",
             Plural(Library.Folders.Count, "папка", "папки", "папок"));
@@ -1641,7 +1643,14 @@ sealed partial class PlayerWindow : Window
         }
         else if (view == "queue")
         {
-            if (Engine.Current != null)
+            if (ToDevice)
+            {
+                headPlay = PlayPause;
+                headPlayButton = BigPlay(headPlay);
+                actions.Children.Add(headPlayButton);
+                actions.Children.Add(Note("Дальше на " + SourceLabel()));
+            }
+            else if (Engine.Current != null)
             {
                 headPlay = () => Engine.Toggle();
                 headPlayButton = BigPlay(headPlay);
@@ -1741,9 +1750,10 @@ sealed partial class PlayerWindow : Window
         ShowMenu(items, anchor, PlacementMode.Bottom);
     }
 
-    static List<Song> QueueSongs()
+    List<Song> QueueSongs()
     {
-        List<Song> q = Engine.Queue;
+        if (ToDevice) return new List<Song>(peerQueueSongs);
+        List<Song> q = Engine.Future();
         if (Engine.Current != null) q.Insert(0, Engine.Current);
         return q;
     }
@@ -2239,7 +2249,7 @@ sealed partial class PlayerWindow : Window
             if (view.StartsWith("ym:") || library.Count == 0) { Toast("Здесь нечего проиграть", false); return; }
             playable = library;
         }
-        if (ToDevice) { PlayListOnDevice(playable, mixed ? random.Next(playable.Count) : 0); return; }   // список ведёт этот плеер, устройство играет по треку
+        if (ToDevice) { PlayListOnDevice(playable, mixed ? random.Next(playable.Count) : 0); return; }
         if (Library.Shuffle != mixed) Engine.SetShuffle(mixed);
         activeSourceView = view;
         Engine.Context = view == "all" || view == "saved" || view.StartsWith("pl:") ? view : "";
@@ -2257,10 +2267,11 @@ sealed partial class PlayerWindow : Window
     void PlayRow(SongRow r)
     {
         Song s = r.Song;
+        if (s.QueueToken.Length > 0) { SendPeer("queuePlay", s.QueueToken); return; }
         if (view == "queue")
         {
             int i = int.Parse(r.Number) - 1, queued = Engine.Current != null ? i - 1 : i;
-            if (queued < 0) Engine.Seek(0); else Engine.PlayQueued(queued);
+            if (queued < 0) Engine.Seek(0); else Engine.ChangeFuture(queued, true);
             return;
         }
         if (ToDevice) { List<Song> list = Playable(); PlayListOnDevice(list, Math.Max(0, list.IndexOf(s)), s); return; }
@@ -2515,6 +2526,7 @@ sealed partial class PlayerWindow : Window
     {
         StackPanel items = new StackPanel();
         items.Children.Add(CascadeMenu.Branch("Где играет", SourceLabel(), SourcePage, inset: 30));
+        items.Children.Add(CascadeMenu.Branch("Звук", Library.Crossfade > 0 ? "Crossfade " + Library.Crossfade + " с" : "", SoundSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Общие настройки", "", GeneralSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Управление по сети", Library.Net ? "вкл" : "выкл", NetworkSettings, inset: 30));
         items.Children.Add(CascadeMenu.Branch("Горячие клавиши", "", HotkeySettings, inset: 30));
@@ -2639,10 +2651,38 @@ sealed partial class PlayerWindow : Window
     {
         Song s = r.Song;
         StackPanel items = new StackPanel { MinWidth = 240 };
-        if (s.Local)
+        if (ToDevice)
+        {
+            items.Children.Add(Item("Включить на " + SourceLabel(), () => PlayRow(r), true));
+            if (s.QueueToken.Length > 0)
+                items.Children.Add(Item("Убрать из очереди", () => SendPeer("queueRemove", s.QueueToken), true));
+            else if (s.Available)
+            {
+                items.Children.Add(Item("Играть следующим", () => SendPeer("queue", value: 1, song: s), true));
+                items.Children.Add(Item("Добавить в очередь", () => SendPeer("queue", song: s), true));
+            }
+            if (s.QueueToken.Length > 0) { ShowMenu(items, null, PlacementMode.MousePoint); return; }
+            items.Children.Add(Rule());
+        }
+        if (view == "queue")
+        {
+            int queued = int.Parse(r.Number) - (Engine.Current != null ? 2 : 1);
+            if (queued >= 0) items.Children.Add(Item("Убрать из очереди", () =>
+            {
+                var future = Engine.Future();
+                if (queued < future.Count && future[queued] == s) Engine.ChangeFuture(queued, false);
+            }, true));
+        }
+        if (s.Remote)
         {
             items.Children.Add(Item("Слушать", () => PlayRow(r), true));
-            if (s.Available)
+            ShowMenu(items, null, PlacementMode.MousePoint);
+            return;
+        }
+        if (s.Local)
+        {
+            if (!ToDevice) items.Children.Add(Item("Слушать", () => PlayRow(r), true));
+            if (s.Available && !ToDevice)
             {
                 items.Children.Add(Item("Играть следующим", () => { Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
                 items.Children.Add(Item("Добавить в очередь", () => { Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
@@ -2657,8 +2697,7 @@ sealed partial class PlayerWindow : Window
                 LoadView();
                 BuildSide();
             }, true));
-            int queued = int.Parse(r.Number) - (Engine.Current != null ? 2 : 1);
-            if (view == "queue" && queued >= 0) items.Children.Add(Item("Убрать из очереди", () => Engine.Dequeue(queued), true));
+
             items.Children.Add(Rule());
             items.Children.Add(Item("Показать в папке", () => { try { Process.Start("explorer.exe", "/select,\"" + s.Location + "\""); } catch { } }, true));
         }
@@ -2668,8 +2707,8 @@ sealed partial class PlayerWindow : Window
             {
                 items.Children.Add(Item("Слушать в плеере", () => { if (!EnsureYmHere()) return; List<Song> here = new List<Song>(); foreach (SongRow x in rows) if (x.Song.Available) here.Add(x.Song); Engine.Context = ""; Engine.Play(here, Math.Max(0, here.IndexOf(s))); }, true));
                 AddTrackWave(items, s.Id, s.Title, s.Artist, true);
-                items.Children.Add(Item("Играть следующим", () => { if (!EnsureYmHere()) return; Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
-                items.Children.Add(Item("Добавить в очередь", () => { if (!EnsureYmHere()) return; Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
+                if (!ToDevice) items.Children.Add(Item("Играть следующим", () => { if (!EnsureYmHere()) return; Engine.PlayNext(s); Toast("Заиграет следующим", true); }, true));
+                if (!ToDevice) items.Children.Add(Item("Добавить в очередь", () => { if (!EnsureYmHere()) return; Engine.Enqueue(s); Toast("Добавлено в очередь", true); }, true));
                 if (Downloads.Has(s.Id)) items.Children.Add(Item("Показать файл в папке", () => ShowFile(Downloads.Find(s.Id)), true));
                 if (Downloads.Has(s.Id)) items.Children.Add(Item("Удалить скачанный файл", () => { Downloads.Remove(s.Id); Toast("Файл удалён — трек снова играет из сети", true); }, true));
                 else items.Children.Add(Item("Скачать — играть без сети", () => Download(new[] { s }), true));
@@ -3013,6 +3052,7 @@ sealed partial class PlayerWindow : Window
 
     void PlayPause()
     {
+        if (!now.HasTrack && ToDevice) { SendPeer("play"); return; }
         if (!now.HasTrack) { PlayAll(Library.Shuffle); return; }
         now.Playing = !now.Playing;   // значок меняем сразу
         play.Playing = now.Playing;
@@ -3084,6 +3124,7 @@ sealed partial class PlayerWindow : Window
         if (pane.Visibility == Visibility.Visible) ShowPaneState(s, st);
         if (LyricsOn) ShowLyrics(s);
         CheckSleep(s);
+        RefreshSharedQueue();
         FollowDeviceQueue(s);
         ShowFoot(st);
         PaintModes();
@@ -3100,6 +3141,7 @@ sealed partial class PlayerWindow : Window
     {
         if (!now.HasTrack || !now.Playing) return false;
         if (ToSpeaker && view.StartsWith("ym:")) return IsStationSection(view, now);
+        if (view == "queue" && ToDevice) return true;
         if (now.Source != Engine.Id) return false;
         if (view == "queue") return true;
         if (view == "ym:wave") return Engine.Wave.Length > 0 && Engine.Playing;
@@ -3222,7 +3264,7 @@ sealed partial class PlayerWindow : Window
 
     void ShowNext()
     {
-        Song up = Engine.Upcoming;
+        Song up = !ToDevice ? Engine.Upcoming : peerQueueSongs.Count == 0 ? null : peerQueueSongs[0];
         string key = up == null ? "" : up.Key;
         if (key == nextKey) return;
         nextKey = key;
@@ -3336,6 +3378,7 @@ sealed partial class PlayerWindow : Window
 
     void Keys(object sender, KeyEventArgs e)
     {
+        if (peerPrompt != null && e.Key == Key.Escape) { HidePeerPanel(); e.Handled = true; return; }
         if (PairingHasFocus) return;   // вводят код устройства
         bool typing = Keyboard.FocusedElement is TextBox, ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); }

@@ -42,6 +42,7 @@ static partial class Engine
         DispatcherTimer clock = new DispatcherTimer(DispatcherPriority.Background, d) { Interval = TimeSpan.FromSeconds(5) };
         clock.Tick += (s, e) => { if (Playing) Timeline(-1); };
         clock.Start();
+        StartTransitions(d);
     }
 
     public static Song Current { get { return current; } }
@@ -66,30 +67,40 @@ static partial class Engine
         get
         {
             if (player != null) return player;
-            player = new MediaPlayer();
-            player.CommandManager.IsEnabled = false;   // карточкой в Windows управляем сами
-            player.Volume = Library.Volume;
-            player.MediaOpened += (s, e) => ui.BeginInvoke(new Action(() => { failures = 0; Opened(); Timeline(-1); }));
-            player.MediaEnded += (s, e) => ui.BeginInvoke(new Action(Ended));
-            player.MediaFailed += (s, e) => { string why = e.Error + " " + e.ErrorMessage; ui.BeginInvoke(new Action(() => Failed(why))); };
-            player.SystemMediaTransportControls.ButtonPressed += (s, e) =>
+            return player = CreatePlayer();
+        }
+    }
+
+    static MediaPlayer CreatePlayer()
+    {
+            var output = new MediaPlayer();
+#if LAN_TESTS
+            output.IsMuted = true;
+#endif
+            output.CommandManager.IsEnabled = false;
+            if (Output != null) SetRoute(output);   // карточкой в Windows управляем сами
+            output.Volume = Library.Volume;
+            output.MediaOpened += (s, e) => ui.BeginInvoke(new Action(() => { if (output != player) return; failures = 0; Opened(); Timeline(-1); }));
+            output.MediaEnded += (s, e) => ui.BeginInvoke(new Action(() => { if (output == player) Ended(); }));
+            output.MediaFailed += (s, e) => { string why = e.Error + " " + e.ErrorMessage; ui.BeginInvoke(new Action(() => OutputFailed(output, why))); };
+            output.SystemMediaTransportControls.ButtonPressed += (s, e) =>
             {
                 SystemMediaTransportControlsButton b = e.Button;
                 ui.BeginInvoke(new Action(() =>
                 {
+                    if (output != player) return;
                     if (b == SystemMediaTransportControlsButton.Play) { if (!wants) Toggle(); }
                     else if (b == SystemMediaTransportControlsButton.Pause) { if (wants) Toggle(); }
                     else if (b == SystemMediaTransportControlsButton.Next) Next(true);
                     else if (b == SystemMediaTransportControlsButton.Previous) Prev();
                 }));
             };
-            player.SystemMediaTransportControls.PlaybackPositionChangeRequested += (s, e) =>
+            output.SystemMediaTransportControls.PlaybackPositionChangeRequested += (s, e) =>
             {
                 TimeSpan to = e.RequestedPlaybackPosition;
-                ui.BeginInvoke(new Action(() => Seek(to.TotalSeconds)));
+                ui.BeginInvoke(new Action(() => { if (output == player) Seek(to.TotalSeconds); }));
             };
-            return player;
-        }
+            return output;
     }
 
     // ---------- волна (неофициально): бесконечный поток Яндекса, догружается сам ----------
@@ -162,7 +173,7 @@ static partial class Engine
     }
 
     // начать с трека index списка songs
-    public static void Play(IList<Song> songs, int index)
+    public static void Play(IList<Song> songs, int index, double position = 0)
     {
         if (songs == null || index < 0 || index >= songs.Count) return;
         wave = ""; waveTicket++; OfflineNow = false;
@@ -171,21 +182,24 @@ static partial class Engine
         BuildOrder(index);
         failures = 0;
         Start(context[index]);
-    }
-
-    // список с выбранного трека и сразу с нужного места (ссылка с другого устройства)
-    public static void PlayAt(IList<Song> songs, int index, double position)
-    {
-        Play(songs, index);
         startAt = Math.Max(0, position);
+        if (startAt > 0 && player != null && player.PlaybackSession.CanSeek && player.Source != null) Opened();
     }
 
-    // трек, присланный с другого устройства, — с того места, где он там играл
+    public static void PlayAt(IList<Song> songs, int index, double position) { Play(songs, index, position); }
+
+    public static void ReplaceQueue(List<Song> songs, int index)
+    {
+        upNext.Clear();
+        Context = "";
+        Play(songs, index);
+    }
+
+    // трек, присланный с телефона, — с того места, где он там играл
     public static void PlayRemote(Song s, double position)
     {
         Context = "";
-        Play(new Song[] { s }, 0);
-        startAt = Math.Max(0, position);   // применится, когда файл откроется
+        Play(new Song[] { s }, 0, position);
     }
 
     static void BuildOrder(int first)
@@ -211,56 +225,16 @@ static partial class Engine
 
     static void Start(Song s, bool play)
     {
+        bool ready = TakePrepared(s, play);
         current = s; wants = play; art = null; artKey = ""; artRef = null;
         StartedAt = DateTime.UtcNow;
         if (play) startAt = 0;
         int mine = ++opening;
-        if (s.Local)
-        {
-            try
-            {
-                Player.Source = MediaSource.CreateFromUri(new Uri(s.Location));
-                if (play) Player.Play();
-            }
-            catch (Exception e) { Failed(e.Message); return; }
-        }
-        else if (Downloads.Find(s.Id) != null)
-        {
-            /* скачанный трек Яндекса — из файла, без сети. Лайки и волна по-прежнему знают его номер */
-            try
-            {
-                Player.Source = MediaSource.CreateFromUri(new Uri(Downloads.Find(s.Id)));
-                if (play) Player.Play();
-            }
-            catch (Exception e) { Failed(e.Message); return; }
-        }
-        else
-        {
-            /* трек Яндекс Музыки (неофициально): ссылку на файл узнаём в фоне */
-            Player.Source = null;
-            string id = s.Id;
-            Task.Run(() =>
-            {
-                string url = null;
-                bool net = false;
-                try { url = Station.YmStream(id); } catch (Exception e) { Station.Log("плеер: трек Яндекса — " + e.Message); net = NoNetwork(e); }
-                ui.BeginInvoke(new Action(() =>
-                {
-                    if (mine != opening || current != s) return;
-                    /* сети нет: играло — переходим на скачанное; открыли плеер и трек ждёт на паузе — просто ждёт */
-                    if (url == null && net) { if (wants) GoOffline(); return; }
-                    if (url == null) { Failed("Яндекс Музыка не дала трек — нужна подписка Плюс, или он доступен только в её приложении"); return; }
-                    try
-                    {
-                        Player.Source = MediaSource.CreateFromUri(new Uri(url));
-                        if (wants) Player.Play();
-                    }
-                    catch (Exception e) { Failed(e.Message); }
-                }));
-            });
-        }
+        if (ready) Player.Play();
+        else OpenTrack(Player, s, mine, false);
         Publish();
         LoadArt(s);
+        ReadQuality(s);
         if (play) Sources.Follow(Id);
         if (wave.Length > 0)
         {
@@ -294,7 +268,7 @@ static partial class Engine
     // запомнить, где остановились: трек, место и раздел
     public static void Remember()
     {
-        Library.ResumeFile = current != null && !current.Remote ? current.Location : "";   // ссылка на другое устройство после перезапуска не откроется
+        Library.ResumeFile = current != null && !current.Remote ? current.Location : "";   // ссылка на телефон после перезапуска не откроется
         Library.ResumeAt = current != null ? Math.Round(Position, 1) : 0;
         Library.ResumeContext = current != null ? Context : "";
     }
@@ -303,6 +277,8 @@ static partial class Engine
     public static void FadeOut()
     {
         if (player == null || !Playing) return;
+        CancelTail();
+        sleepFading = true;
         DispatcherTimer t = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromMilliseconds(100) };
         int step = 0;
         t.Tick += (s, e) =>
@@ -311,6 +287,7 @@ static partial class Engine
             player.Volume = Library.Volume * Math.Max(0, 1 - step / 40.0);
             if (step < 40 && wants) return;
             t.Stop();
+            sleepFading = false;
             if (wants) Toggle();
             player.Volume = Library.Volume;
         };
@@ -329,7 +306,8 @@ static partial class Engine
             startAt = keep;
             return;
         }
-        if (wants) { Player.Play(); Sources.Follow(Id); }
+        CancelTail();
+        if (wants) { if (player != null && player.Source != null) Player.Play(); Sources.Follow(Id); }
         else Player.Pause();
         Publish();
         Raise();
@@ -372,6 +350,7 @@ static partial class Engine
     public static void Seek(double seconds)
     {
         if (current == null || seconds < 0) return;
+        CancelTail();
         Player.PlaybackSession.Position = TimeSpan.FromSeconds(seconds);
         Timeline(seconds);
         Raise();
@@ -380,7 +359,7 @@ static partial class Engine
     public static void SetVolume(double v)
     {
         Library.Volume = Math.Max(0, Math.Min(1, v));
-        if (player != null) player.Volume = Library.Volume;
+        if (player != null) MixVolume();
     }
 
     public static void SetShuffle(bool on)
@@ -398,6 +377,27 @@ static partial class Engine
         Raise();
     }
 
+    // После явной очереди идут оставшиеся треки контекста в порядке воспроизведения.
+    public static List<Song> Future()
+    {
+        var result = upNext.GetRange(0, Math.Min(50, upNext.Count));
+        for (int i = at + 1; i < order.Count && result.Count < 50; i++) result.Add(context[order[i]]);
+        return result;
+    }
+
+    public static void ChangeFuture(int index, bool play)
+    {
+        if (index < upNext.Count)
+        {
+            if (play) PlayQueued(index); else Dequeue(index);
+            return;
+        }
+        int target = at + 1 + index - upNext.Count;
+        if (target >= order.Count) return;
+        if (play) { upNext.Clear(); at = target; Start(context[order[at]]); }
+        else { order.RemoveAt(target); Raise(); }
+    }
+
     public static void PlayNext(Song s) { upNext.Insert(0, s); Raise(); }
     public static void Enqueue(Song s) { upNext.Add(s); Raise(); }
     public static void Dequeue(int i) { if (i >= 0 && i < upNext.Count) { upNext.RemoveAt(i); Raise(); } }
@@ -413,6 +413,7 @@ static partial class Engine
 
     public static void Stop()
     {
+        opening++; DropPrepared(); CancelTail();
         current = null; wants = false; upNext.Clear(); context.Clear(); order.Clear(); at = -1;
         if (player != null) { player.Source = null; Publish(); }
         Raise();
@@ -430,7 +431,7 @@ static partial class Engine
         Station.Log("плеер: не проиграть «" + current.Title + "» — " + why);
         Action<string> p = Problem;
         if (p != null) p("Не получилось проиграть «" + current.Title + "»");
-        if (!wants) { Publish(); Raise(); return; }   // трек ждал на паузе — сам дальше не переключаемся
+        if (!wants) { Publish(); Raise(); return; }
         /* битый файл пропускаем, но не бесконечно: вдруг пропала вся папка */
         if (++failures < 5) Next(false);
         else { wants = false; Publish(); Raise(); }
@@ -507,6 +508,9 @@ static partial class Engine
     // карточка в панели управления музыкой Windows
     static void Publish()
     {
+#if LAN_TESTS
+        return;
+#else
         if (player == null) return;
         try
         {
@@ -527,6 +531,7 @@ static partial class Engine
             Timeline(-1);
         }
         catch (Exception e) { Station.Log("плеер: карточка Windows — " + e.Message); }
+#endif
     }
 
     // позиция в панели Windows: по ней виджет рисует полосу и перематывает. at < 0 — текущая

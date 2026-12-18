@@ -16,7 +16,7 @@ using System.Web.Script.Serialization;
 interface ILanHost
 {
     string State();                       // JSON состояния
-    string Tracks();                      // JSON списка треков
+    string Tracks(int offset, int limit);                      // JSON списка треков
     bool Command(Dictionary<string, object> command, IPAddress from);
     string MediaFile(string id);          // путь к файлу трека или null
     byte[] Art(string id);
@@ -25,7 +25,7 @@ interface ILanHost
 sealed class LanServer
 {
     public const int BeaconPort = 47800, DefaultPort = 47801;
-    const int MaxHead = 8192, MaxBody = 8192;
+    const int MaxHead = 8192, MaxBody = 65536;
 
     readonly ILanHost host;
     readonly string id, name;
@@ -186,7 +186,12 @@ sealed class LanServer
             net.Write(art, 0, art.Length);
         }
         else if (method == "GET" && path == "/state") Reply(net, 200, host.State());
-        else if (method == "GET" && path == "/library") Reply(net, 200, host.Tracks());
+        else if (method == "GET" && path == "/library")
+        {
+            Match page = Regex.Match(query, @"(?:^|&)offset=([0-9]{1,7})(?:&|$)");
+            int offset = page.Success ? int.Parse(page.Groups[1].Value) : 0;
+            Reply(net, 200, host.Tracks(offset, page.Success ? 500 : 10000));
+        }
         else if (method == "POST" && path == "/command") Command(net, headers, from);
         else Reply(net, 404, "{}");
     }

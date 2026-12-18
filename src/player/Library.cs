@@ -17,6 +17,7 @@ using Windows.Storage.Streams;
 sealed class Song
 {
     public string Location = "";             // путь к файлу; у треков Яндекс Музыки пусто
+    public string QueueToken = "";
     public string Id = "", AlbumId = "";     // номера трека и альбома в Яндекс Музыке
     public string Title = "", Artist = "", Album = "", CoverUri = "";
     public double Duration;
@@ -85,6 +86,11 @@ static class Library
     public static bool Net;                   // управление по сети; выключено, пока не включат
     public static string NetCode = "", NetId = "";
     public static Dictionary<string, object> Peers = new Dictionary<string, object>();   // другие устройства: код, имя, адрес
+    public static string OutputId = "";
+    public static int Crossfade;
+    public static bool Level, Preload = true;
+    public static volatile int[] Bands = new int[5];
+    public static bool ProcessSound { get { return Level || Array.Exists(Bands, x => x != 0); } }
     public static bool YmHere;                // неофициально: треки Яндекс Музыки играет сам плеер
     public static string ResumeFile = "", ResumeContext = "";   // где остановились — продолжить после перезапуска
     public static double ResumeAt;
@@ -97,6 +103,8 @@ static class Library
 
     public static string Progress { get { return Scanning && total > 0 ? "Читаю музыку: " + read + " из " + total : ""; } }
 
+    // После публикации список не меняется. Индекс сети привязан к этой версии.
+    internal static IList<Song> Published { get { lock (sync) return songs; } }
     public static List<Song> Songs { get { lock (sync) return new List<Song>(songs); } }
 
     static void Raise() { Action c = Changed; if (c != null) c(); }
@@ -112,6 +120,16 @@ static class Library
             Dictionary<string, object> d = Json().DeserializeObject(File.ReadAllText(ConfigPath)) as Dictionary<string, object>;
             object v;
             if (d.TryGetValue("folders", out v)) foreach (object o in (IList)v) Folders.Add((string)o);
+            if (d.TryGetValue("outputId", out v)) OutputId = v as string ?? "";
+            if (d.TryGetValue("crossfade", out v) && v is int) Crossfade = Math.Max(0, Math.Min(12, (int)v));
+            if (d.TryGetValue("level", out v)) Level = v is bool && (bool)v;
+            if (d.TryGetValue("preload", out v)) Preload = !(v is bool) || (bool)v;
+            if (d.TryGetValue("bands", out v) && v is IList && ((IList)v).Count == 5)
+                for (int i = 0; i < 5; i++)
+                {
+                    object gain = ((IList)v)[i];
+                    if (gain is int) Bands[i] = Math.Max(-12, Math.Min(12, (int)gain));
+                }
             if (d.TryGetValue("volume", out v)) Volume = Math.Max(0, Math.Min(1, Convert.ToDouble(v, CultureInfo.InvariantCulture)));
             if (d.TryGetValue("shuffle", out v)) Shuffle = v is bool && (bool)v;
             if (d.TryGetValue("repeat", out v)) Repeat = Math.Max(0, Math.Min(2, Convert.ToInt32(v)));
@@ -160,6 +178,8 @@ static class Library
         if (!loaded) return;
         Dictionary<string, object> d = new Dictionary<string, object>();
         d["folders"] = Folders.ToArray();
+        d["outputId"] = OutputId;
+        d["crossfade"] = Crossfade; d["bands"] = Bands; d["level"] = Level; d["preload"] = Preload;
         d["volume"] = Math.Round(Volume, 3); d["shuffle"] = Shuffle; d["repeat"] = Repeat; d["target"] = Target; d["section"] = Section;
         d["source"] = Source; d["nowPane"] = NowPane; d["autoUpdate"] = AutoUpdate; d["ymHere"] = YmHere;
         d["net"] = Net; d["netCode"] = NetCode; d["netId"] = NetId; d["peers"] = Peers;
@@ -263,6 +283,7 @@ static class Library
         List<KeyValuePair<string, long>> fresh = new List<KeyValuePair<string, long>>();
         foreach (string file in files)
         {
+            if (mine != generation) return;
             long stamp = 0;
             try { FileInfo i = new FileInfo(file); stamp = i.Length ^ i.LastWriteTimeUtc.Ticks; }
             catch { continue; }
@@ -270,6 +291,7 @@ static class Library
             if (known.TryGetValue(file, out old) && old.Stamp == stamp) result.Add(old);
             else fresh.Add(new KeyValuePair<string, long>(file, stamp));
         }
+        if (mine != generation) return;
         total = fresh.Count;
         Publish(result, mine);
         DateTime shown = DateTime.UtcNow;

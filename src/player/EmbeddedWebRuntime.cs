@@ -12,11 +12,22 @@ static class EmbeddedWebRuntime
     static readonly Lazy<Assembly> Core = new Lazy<Assembly>(() => Assembly.Load(Resource("Microsoft.Web.WebView2.Core.dll")));
     static readonly Lazy<Assembly> Wpf = new Lazy<Assembly>(() => Assembly.Load(Resource("Microsoft.Web.WebView2.Wpf.dll")));
 
+    static readonly Lazy<Assembly> Audio = new Lazy<Assembly>(() =>
+    {
+        using (var input = Program.GetManifestResourceStream("Audio.NAudio.dll"))
+        using (var buffer = new MemoryStream())
+        {
+            input.CopyTo(buffer);
+            return Assembly.Load(buffer.ToArray());
+        }
+    });
+
     public static void Register()
     {
         AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
         {
             string name = new AssemblyName(args.Name).Name;
+            if (name == "NAudio") return Audio.Value;
             if (name == "Microsoft.Web.WebView2.Core") return Core.Value;
             if (name == "Microsoft.Web.WebView2.Wpf") return Wpf.Value;
             return null;

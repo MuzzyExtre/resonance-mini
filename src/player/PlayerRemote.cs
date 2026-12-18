@@ -63,10 +63,11 @@ sealed partial class PlayerWindow
     }
 
     // at — с какой секунды первый трек (ссылка с другого устройства)
-    void RemotePlay(string kind, string arg, MusicLink link, double at = 0)
+    void RemotePlay(string kind, string arg, MusicLink link, double at = 0, bool network = false)
     {
         if (!Library.YmHere)
         {
+            if (network) return;
             /* включить неофициальную игру можно только после предупреждения — показываем окно */
             Open();
             ToggleYmHere();
@@ -85,6 +86,7 @@ sealed partial class PlayerWindow
             catch (Exception e) { Station.Log("плеер: от виджета — " + e.Message); }
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (network && (!Library.YmHere || !Station.LoggedIn || lan == null)) return;
                 List<Song> here = new List<Song>();
                 if (got != null) foreach (Song s in got) if (s.Available) here.Add(s);
                 if (here.Count == 0) { Toast("Яндекс Музыка не дала треки — попробуйте ещё раз", false); return; }

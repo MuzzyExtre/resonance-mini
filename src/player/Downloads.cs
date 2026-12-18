@@ -39,7 +39,7 @@ static class Downloads
     }
 
     static string IndexPath { get { return Path.Combine(Library.Home ?? Station.Dir, "downloads.json"); } }
-    static bool IsId(string id) { return Regex.IsMatch(id ?? "", "^[0-9]{1,12}$"); }
+    static bool IsId(string id) { return MusicLink.TrackId(id); }
 
     static void Load()
     {

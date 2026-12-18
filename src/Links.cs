@@ -15,6 +15,9 @@ sealed class MusicLink
         @"(?:(?<![A-Za-z0-9./_-])(?:https?://)?music\.yandex\.(?:ru|com|by|kz|uz)/|yandexmusic://)(?<path>[A-Za-z0-9._@/-]+)",
         RegexOptions.IgnoreCase);
 
+    public const string TrackPattern = @"(?:[0-9]{1,12}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})";
+    public static bool TrackId(string id) { return Regex.IsMatch(id ?? "", @"\A" + TrackPattern + @"\z"); }
+
     public static MusicLink Parse(string text)
     {
         if (string.IsNullOrEmpty(text) || text.Length > 4000) return null;
@@ -22,7 +25,7 @@ sealed class MusicLink
         if (!address.Success) return null;
         string path = address.Groups["path"].Value.TrimEnd('/', '.');
         Match m;
-        if ((m = Regex.Match(path, @"^(?:album/(\d{1,12})/)?track/(\d{1,12})$")).Success)
+        if ((m = Regex.Match(path, @"^(?:album/(\d{1,12})/)?track/(" + TrackPattern + @")\z")).Success)
             return new MusicLink { Kind = "track", Id = m.Groups[2].Value, Path = path };
         if ((m = Regex.Match(path, @"^album/(\d{1,12})$")).Success)
             return new MusicLink { Kind = "album", Id = m.Groups[1].Value, Path = path };

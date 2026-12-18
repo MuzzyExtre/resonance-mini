@@ -18,7 +18,9 @@ static partial class Station
     public static List<Song> YmSongs(string kind)
     {
         if (!Regex.IsMatch(kind ?? "", "^[0-9]{1,12}$")) return new List<Song>();
-        return Songs(Get(Obj(Get(Api(MusicApi + "/users/" + Uid() + "/playlists/" + kind), "result")), "tracks") as IList);
+        var songs = Songs(Get(Obj(Get(Api(MusicApi + "/users/" + Uid() + "/playlists/" + kind), "result")), "tracks") as IList);
+        if (kind == "3") songs.RemoveAll(s => !s.Available);
+        return songs;
     }
 
     // треки по ссылке на Яндекс Музыку: трек, альбом, популярное исполнителя или чужой плейлист
@@ -49,14 +51,24 @@ static partial class Station
                 Dictionary<string, object> item = Obj(o), t = Obj(Get(item, "track"));
                 if (t == null && item != null && Get(item, "title") != null) t = item;   // сам трек, без обёртки
                 if (t != null) res.Add(YmSong(t));
-                else if (Regex.IsMatch(Str(item, "id"), "^[0-9]{1,12}(:[0-9]{1,12})?$")) bare.Add(Str(item, "id"));
+                else if (Regex.IsMatch(Str(item, "id"), "^" + MusicLink.TrackPattern + "(:[0-9]{1,12})?$"))
+                {
+                    bare.Add(Str(item, "id"));
+                    res.Add(new Song { Id = Str(item, "id").Split(':')[0], Available = false });
+                }
             }
         /* иногда приходят только номера — подробности берём пачками */
+        var resolved = new Dictionary<string, Song>();
         for (int i = 0; i < bare.Count; i += 200)
         {
             string ids = string.Join(",", bare.GetRange(i, Math.Min(200, bare.Count - i)).ToArray());
             IList more = Get(Api("POST", MusicApi + "/tracks", "track-ids=" + Uri.EscapeDataString(ids)), "result") as IList;
-            if (more != null) foreach (object o in more) res.Add(YmSong(Obj(o)));
+            if (more != null) foreach (object o in more) { Song s = YmSong(Obj(o)); resolved[s.Id] = s; }
+        }
+        for (int i = 0; i < res.Count; i++)
+        {
+            Song found;
+            if (res[i].Title == "" && resolved.TryGetValue(res[i].Id, out found)) res[i] = found;
         }
         return res;
     }
@@ -67,7 +79,7 @@ static partial class Station
 
     public static string YmStream(string id)
     {
-        if (!Regex.IsMatch(id ?? "", "^[0-9]{1,12}$")) return null;
+        if (!MusicLink.TrackId(id)) return null;
         IList infos = Get(Api(MusicApi + "/tracks/" + id + "/download-info"), "result") as IList;
         if (infos == null) return null;
         Dictionary<string, object> best = null;
@@ -220,11 +232,14 @@ static partial class Station
     {
         Song s = new Song { Id = Str(t, "id"), Title = Str(t, "title"), Duration = Num(t, "durationMs") / 1000, CoverUri = Str(t, "coverUri") };
         if (Str(t, "version").Length > 0) s.Title += " (" + Str(t, "version") + ")";
-        s.Available = !(Get(t, "available") is bool) || Bool(t, "available");
+        s.Available = MusicLink.TrackId(s.Id) && (!(Get(t, "available") is bool) || Bool(t, "available"))
+            && !Bool(t, "deleted") && Str(t, "state") != "blocked";
         List<string> names = new List<string>();
         IList artists = Get(t, "artists") as IList;
         if (artists != null) foreach (object a in artists) names.Add(Str(Obj(a), "name"));
         s.Artist = string.Join(", ", names.ToArray());
+        if (string.IsNullOrWhiteSpace(s.Artist)) s.Artist = Str(t, "ugcArtistName");
+        if (s.Title.Length == 0) s.Title = Str(t, "filename");
         IList albums = Get(t, "albums") as IList;
         if (albums != null && albums.Count > 0) { s.AlbumId = Str(Obj(albums[0]), "id"); s.Album = Str(Obj(albums[0]), "title"); }
         return s;

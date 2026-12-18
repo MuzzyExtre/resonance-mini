@@ -34,7 +34,7 @@ sealed partial class PlayerWindow
             bool chosen = DeviceId == id;
             if (chosen) Choose(Sources.Auto);
             if (!code) { Toast("Нет связи с " + name, false); return; }
-            /* устройство само требует код (так пока устроено приложение на телефоне) — спрашиваем один раз */
+            /* старая версия сама требует код — спрашиваем один раз */
             Devices.ForgetCode(id);
             if (p != null && chosen) AskCode(p, () => Choose(Devices.Prefix + id));
         }));
@@ -59,6 +59,7 @@ sealed partial class PlayerWindow
         string chosen = DeviceId;
         bool listed = false;
         if (peers.Count > 0 || chosen != null) items.Children.Add(Caption("Устройства в сети"));
+        if (chosen != null) items.Children.Add(Item("Музыка на устройстве", BrowsePeer, true));
         foreach (Peer peer in peers)
         {
             Peer p = peer;
@@ -117,29 +118,30 @@ sealed partial class PlayerWindow
     }
 
     /* свой или скачанный файл устройство заберёт отсюда по билету, трек Яндекса включит само по ссылке */
-    void SendSong(Peer p, Song s, double at, Action done = null)
+    Dictionary<string, object> SongRequest(Peer p, Song s, double at)
     {
-        string code = Devices.Code(p.Id) ?? "";
         Dictionary<string, object> c;
-        string refused;
         if (LanFile(s) != null)
         {
-            if (lan == null) { Toast("Включите «Управление по сети» в настройках — иначе " + p.Title + " неоткуда взять трек", false); return; }
-            string id = LanId(s);
+            if (lan == null) { Toast("Включите управление по сети для передачи файлов", false); return null; }
             Share(s);
-            c = LanClient.Command("open", at, id);
+            c = LanClient.Command("open", at, LanId(s));
             c["port"] = lan.Port; c["ticket"] = LanServer.Ticket();
-            refused = p.Title + " не смогло включить трек";
         }
-        else if (!s.Local && Station.IsTrackId(s.Id))
-        {
-            c = LanClient.Command("link", at, (s.AlbumId.Length > 0 ? "album/" + s.AlbumId + "/" : "") + "track/" + s.Id);
-            refused = "На " + p.Title + " не вошли в Яндекс";
-        }
-        else { Toast("Этот трек на другое устройство не передать", false); return; }
-        c["title"] = Cut(s.Title, 200); c["artist"] = Cut(s.Artist, 200);
+        else if (!s.Local && MusicLink.TrackId(s.Id))
+            c = LanClient.Command("link", at, Ym.TrackPath(s));
+        else { Toast("Этот трек на другое устройство не передать", false); return null; }
+        c["title"] = Cut(s.Title, 160); c["artist"] = Cut(s.Artist, 160); c["duration"] = s.Duration;
+        return c;
+    }
+
+    void SendSong(Peer p, Song s, double at, Action done = null)
+    {
+        var c = SongRequest(p, s, at);
+        if (c == null) return;
+        string refused = (string)c["cmd"] == "link" ? "На " + p.Title + " не вошли в Яндекс" : p.Title + " не смогло включить трек";
         Toast("Включаю на " + p.Title + "…", true);
-        RunOnDevice(p, code, c, refused, done);
+        RunOnDevice(p, Devices.Code(p.Id) ?? "", c, refused, done);
     }
 
     // волна или свой плейлист Яндекса (list: номер, «3» — «Мне нравится»)
@@ -186,11 +188,27 @@ sealed partial class PlayerWindow
         Song start = first ?? (index >= 0 && index < list.Count ? list[index] : null);
         if (start == null || !CanSend(start)) { if (start != null) SendSong(p, start, 0); return; }
         if (!queue.Contains(start)) queue.Insert(0, start);
+        if (Devices.QueueFor(p.Id) != null && queue.Count > 1 && queue.Count <= 50)
+        {
+            var batch = LanClient.Command("openList", queue.IndexOf(start));
+            var entries = new List<object>();
+            foreach (Song entry in queue)
+            {
+                var item = SongRequest(p, entry, 0);
+                if (item == null) return;
+                entries.Add(item);
+            }
+            batch["items"] = entries;
+            deviceQueue = null;
+            RunOnDevice(p, Devices.Code(p.Id) ?? "", batch, "Устройство не приняло очередь", null);
+            return;
+        }
+        // Старые клиенты и длинные списки переключаем по одному, как в версии 2.17.1.
         deviceQueue = queue; deviceAt = queue.IndexOf(start); deviceQueueFor = p.Id; deviceEnded = "";
         SendSong(p, start, 0);
     }
 
-    static bool CanSend(Song s) { return s.Available && (LanFile(s) != null || (!s.Local && Station.IsTrackId(s.Id))); }
+    static bool CanSend(Song s) { return s.Available && (LanFile(s) != null || (!s.Local && MusicLink.TrackId(s.Id))); }
 
     // на устройстве сейчас трек из нашего списка — тот, что включили отсюда последним
     bool DeviceOnQueue(Snapshot s)

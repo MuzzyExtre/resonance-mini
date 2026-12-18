@@ -26,6 +26,7 @@ sealed class PeerState
 {
     public string Name = "", Kind = "", TrackId = "", Title = "", Artist = "", Cover = "";
     public bool HasTrack, Playing, Stream;
+    public List<Song> Queue;
     public double Duration, Position, Volume;
     public DateTime At;
 }
@@ -37,6 +38,29 @@ static class LanClient
 {
     sealed class Refused : IOException { public Refused() : base("Устройство не смогло") { } }
 
+    public static Dictionary<string, object> Get(Peer p, string code, string path)
+    {
+        return Json(Request(p, code, "GET", path, null, 8 << 20)) as Dictionary<string, object>;
+    }
+
+    static List<Song> QueueOf(Dictionary<string, object> state)
+    {
+        object value;
+        if (!state.TryGetValue("queue", out value) || !(value is System.Collections.IList)) return null;
+        var songs = new List<Song>();
+        foreach (object o in (System.Collections.IList)value)
+        {
+            var row = o as Dictionary<string, object>;
+            if (row == null) continue;
+            string key = Str(row, "id");
+            if (!Regex.IsMatch(key, @"\A[A-Za-z0-9_-]{1,64}\z")) continue;
+            songs.Add(new Song { QueueToken = key, Id = "queue-" + key, Title = Str(row, "title"),
+                Artist = Str(row, "artist"), Duration = Num(row, "duration") });
+            if (songs.Count >= 50) break;
+        }
+        return songs;
+    }
+
     public static PeerState State(Peer p, string code)
     {
         var d = Json(Request(p, code, "GET", "/state", null, 1 << 20)) as Dictionary<string, object>;
@@ -44,7 +68,7 @@ static class LanClient
         string cover = Str(d, "cover");
         return new PeerState
         {
-            Name = Str(d, "name"), Kind = Str(d, "kind"), HasTrack = Flag(d, "hasTrack"), Playing = Flag(d, "playing"),
+            Queue = QueueOf(d), Name = Str(d, "name"), Kind = Str(d, "kind"), HasTrack = Flag(d, "hasTrack"), Playing = Flag(d, "playing"),
             TrackId = Regex.IsMatch(Str(d, "trackId"), @"\A[A-Za-z0-9_-]{1,64}\z") ? Str(d, "trackId") : "",
             Title = Str(d, "title"), Artist = Str(d, "artist"), Duration = Num(d, "duration"), Position = Num(d, "position"),
             Volume = Math.Max(0, Math.Min(1, Num(d, "volume"))), Stream = Flag(d, "stream"),
@@ -148,7 +172,7 @@ static class LanClient
 
     static object Json(byte[] body)
     {
-        try { return new JavaScriptSerializer().DeserializeObject(Encoding.UTF8.GetString(body)); }
+        try { return new JavaScriptSerializer { MaxJsonLength = 8 << 20 }.DeserializeObject(Encoding.UTF8.GetString(body)); }
         catch (ArgumentException) { throw new IOException("Непонятный ответ устройства"); }
         catch (InvalidOperationException) { throw new IOException("Непонятный ответ устройства"); }
     }
@@ -342,6 +366,15 @@ static class Devices
     static void Raise(string id, bool code) { Action<string, bool> l = Lost; if (l != null) l(id, code); }
 
     // снимок для окна; null — это устройство не выбрано
+    public static List<Song> QueueFor(string id)
+    {
+        lock (sync)
+        {
+            Watch w = watch;
+            return w != null && w.Peer.Id == id && w.State != null ? w.State.Queue : null;
+        }
+    }
+
     public static Snapshot Snap(string source)
     {
         Watch w = watch;
@@ -388,7 +421,7 @@ static class Devices
         double pos = s.Position + (s.Playing ? (DateTime.UtcNow - s.At).TotalSeconds : 0);
         PeerState f = new PeerState
         {
-            Name = s.Name, Kind = s.Kind, TrackId = s.TrackId, Title = s.Title, Artist = s.Artist, Cover = s.Cover, HasTrack = s.HasTrack,
+            Queue = s.Queue, Name = s.Name, Kind = s.Kind, TrackId = s.TrackId, Title = s.Title, Artist = s.Artist, Cover = s.Cover, HasTrack = s.HasTrack,
             Playing = s.Playing, Stream = s.Stream, Duration = s.Duration, Position = pos, Volume = s.Volume, At = DateTime.UtcNow
         };
         if (c == "play") f.Playing = true;

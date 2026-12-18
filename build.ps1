@@ -1,10 +1,10 @@
 ﻿# Resonance Mini — сборка готовых exe виджета и плеера в папку dist (для раздачи). Им ничего не нужно,
 # кроме .NET Framework 4.8. Встроенный YouTube использует установленный в Windows WebView2 Runtime.
-param([string]$GoogleOAuthClient)
+param([string]$GoogleOAuthClient, [switch]$TestLan, [string]$OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$out = Join-Path $root 'dist'
+$out = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $root 'dist' }
 
 $googleOAuthResource = ''
 if ($GoogleOAuthClient) {
@@ -58,6 +58,18 @@ $webViewFiles = [ordered]@{
     'NOTICE.txt' = 'WebView2.NOTICE.txt'
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+# Декодер PCM для эквалайзера. Библиотека и лицензия вшиты в exe.
+$audioPkg = Join-Path $webViewSdk 'naudio.1.10.0.nupkg'
+$audioHash = 'E4A80EED41DAD794695F9C114432DE4667D20BDFA80825AA94D159708CF29217'
+if (-not (Test-Path $audioPkg) -or (Get-FileHash $audioPkg).Hash -ne $audioHash) {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/naudio/1.10.0/naudio.1.10.0.nupkg' -OutFile $audioPkg
+    if ((Get-FileHash $audioPkg).Hash -ne $audioHash) { throw 'Неверная контрольная сумма NAudio' }
+}
+$audioDll = Join-Path $webViewSdk 'NAudio.dll'
+$audioZip = [IO.Compression.ZipFile]::OpenRead($audioPkg)
+try {
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($audioZip.GetEntry('lib/net35/NAudio.dll'), $audioDll, $true)
+} finally { $audioZip.Dispose() }
 $packageZip = [IO.Compression.ZipFile]::OpenRead($webViewPackage)
 try {
     foreach ($entry in $webViewFiles.Keys) {
@@ -66,16 +78,27 @@ try {
 } finally { $packageZip.Dispose() }
 
 foreach ($program in @(@('widget', 'ResonanceMini.exe', 'app.ico'), @('player', 'ResonancePlayer.exe', 'player.ico'))) {
+    if ($TestLan -and $program[0] -ne 'player') { continue }
     $exe = Join-Path $out $program[1]
     $extra = @()
     if ($program[0] -eq 'player') {
-        $extra = @('/r:System.Net.Http.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/r:$fw\Microsoft.VisualBasic.dll",
+        $extra = @("/r:$env:WINDIR\System32\WinMetadata\Windows.Devices.winmd", '/r:System.Net.Http.dll' , '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/r:$fw\Microsoft.VisualBasic.dll",
                    "/r:$webViewSdk\Microsoft.Web.WebView2.Core.dll", "/r:$webViewSdk\Microsoft.Web.WebView2.Wpf.dll",
                    "/resource:$(Join-Path $root 'src\youtube-player\player.html'),EmbeddedWeb.player.html")
+        $extra += @("/r:$audioDll", "/resource:$audioDll,Audio.NAudio.dll", "/resource:$(Join-Path $root 'licenses\NAudio.txt'),Audio.NAudio.LICENSE.txt")
         $extra += $webViewFiles.Values | ForEach-Object { "/resource:$webViewSdk\$_,EmbeddedWeb.$_" }
         if ($googleOAuthResource) { $extra += $googleOAuthResource }
     }
-    & $csc @opts @extra "/win32icon:$(Join-Path $root $program[2])" "/out:$exe" (Get-Sources $program[0])
+    if ($TestLan) {
+        $exe = Join-Path $out 'LanTests.exe'
+        $opts[1] = '/target:exe'
+        $extra += @('/define:LAN_TESTS', '/main:LanTests', (Join-Path $root 'tests\LanTests.cs'))
+    }
+    & $csc @opts "/out:$exe" @extra "/win32icon:$(Join-Path $root $program[2])" (Get-Sources $program[0])
     if ($LASTEXITCODE -ne 0) { Write-Host 'Ошибка сборки / Build failed'; exit 1 }
     Write-Host "Готово: $exe"
+    if ($TestLan) {
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw 'Проверка локальной сети не прошла' }
+    }
 }

@@ -1,2 +1,9 @@
 *.exe
 *.pdb
+dist/
+.idea/
+.vs/
+*.bak
+*.backup
+*.user
+*.log
